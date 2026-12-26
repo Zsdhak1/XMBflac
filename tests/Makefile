@@ -15,7 +15,9 @@ UNIT_SRCS := test_main.c test_path.c test_flac_meta.c test_wav.c test_cover.c te
 
 # Round trip through ffmpeg; skipped without it (see test_decoder.c).
 DECODER_SRCS := test_decoder.c host_mem.c $(SRCDIR)/flac_decoder.c \
-                $(SRCDIR)/drflac_impl.c $(SRCDIR)/flac_meta.c $(SRCDIR)/cover.c $(SRCDIR)/jpeg.c
+                $(SRCDIR)/drflac_impl.c $(SRCDIR)/hrir.c $(SRCDIR)/vfpu_worker.c \
+                $(SRCDIR)/flac_meta.c $(SRCDIR)/wav.c \
+                $(SRCDIR)/cover.c $(SRCDIR)/jpeg.c
 
 CFLAGS  := -std=gnu11 -O1 -g -Wall -Wextra -Werror -I$(SRCDIR) \
            -isystem ../third_party/dr_flac \
@@ -37,7 +39,7 @@ $(BUILD)/run_tests: $(UNIT_SRCS) $(HEADERS)
 
 $(BUILD)/run_decoder_tests: $(DECODER_SRCS) $(HEADERS)
 	mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(DECODER_SRCS) -o $@
+	$(CC) $(CFLAGS) $(DECODER_SRCS) -lm -o $@
 
 clean:
 	rm -rf $(BUILD)

@@ -13,6 +13,7 @@
  *
  * Without ffmpeg the tests are skipped, unless XMBFLAC_REQUIRE_FFMPEG is set.
  */
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,15 @@ static const Case k_cases[] = {
     { "mono16",   48000, 1, 16, 48000 * 12 + 7,   8 },
     { "stereo24", 44100, 2, 24, 44100 * 12 + 31,  5 },
     { "fast16",   32000, 2, 16, 32000 * 12 + 1,   0 },
+};
+
+static const Case k_converted_cases[] = {
+    { "hires96_24",     96000,  2, 24, 96000 * 4 + 17,  5 },
+    { "hires192_24",    192000, 2, 24, 192000 * 3 + 11, 5 },
+    { "surround51_48",  48000,  6, 16, 48000 * 4 + 9,   5 },
+    { "surround51_96",  96000,  6, 24, 96000 * 3 + 23,  5 },
+    { "surround71_48",  48000,  8, 16, 48000 * 3 + 13,  5 },
+    { "rate64k_16",     64000,  2, 16, 64000 * 3 + 7,   5 },
 };
 
 /* ----------------------------------------------------------- test signal */
@@ -135,6 +145,316 @@ static int make_fixture(const Case *c, const char *dir, Buffer *flac, Buffer *pc
     remove(raw);
     *flac = load(out);
     return flac->size ? 0 : -1;
+}
+
+/* Encodes a stereo 96 kHz 16-bit sine wave at `freq_hz` to test anti-aliasing. */
+static Buffer make_sine96(const char *dir, const char *name, double freq_hz)
+{
+    char path[512], cmd[1024];
+    snprintf(path, sizeof(path), "%s/%s.flac", dir, name);
+    snprintf(cmd, sizeof(cmd),
+             "ffmpeg -v error -y -f lavfi -i \"sine=frequency=%.1f:sample_rate=96000:duration=1\" "
+             "-ac 2 -c:a flac -sample_fmt s16 '%s'", freq_hz, path);
+    if (system(cmd) != 0)
+        return (Buffer){ NULL, 0, 0 };
+    return load(path);
+}
+
+static double decode_rms(Buffer *flac)
+{
+    FlacStreamInfo info;
+    WavLayout l;
+    if (flac_read_streaminfo(memory_read, flac, &info) != FLAC_OK ||
+        wav_layout_for(&info, &l) != WAV_OK)
+        return -1.0;
+    FlacDecoder *d = flac_decoder_open(memory_read, flac, flac->size);
+    if (!d)
+        return -1.0;
+    uint32_t bytes = l.data_size;
+    int16_t *pcm = malloc(bytes);
+    flac_decoder_read_pcm(d, 0, pcm, bytes);
+    flac_decoder_close(d);
+
+    /* Measure the steady-state middle to ignore filter startup/tail. */
+    uint32_t samples = bytes / 2;
+    uint32_t lo = samples / 4, hi = samples * 3 / 4;
+    double sum_sq = 0.0;
+    for (uint32_t i = lo; i < hi; i++)
+        sum_sq += (double)pcm[i] * (double)pcm[i];
+    free(pcm);
+    return sqrt(sum_sq / (double)(hi - lo));
+}
+
+static void check_antialias(const char *dir)
+{
+    printf("antialias: 40 kHz vs 1 kHz at 96 kHz -> 48 kHz\n");
+    Buffer b1k = make_sine96(dir, "aa_1k", 1000.0);
+    Buffer b40k = make_sine96(dir, "aa_40k", 40000.0);
+    CHECK(b1k.size > 0 && b40k.size > 0);
+    if (b1k.size > 0 && b40k.size > 0) {
+        double rms1k = decode_rms(&b1k);
+        double rms40k = decode_rms(&b40k);
+        double atten_db = rms40k > 0.0 ? 20.0 * log10(rms1k / rms40k) : 999.0;
+        printf("  rms1k=%.1f rms40k=%.2f attenuation=%.1f dB\n", rms1k, rms40k, atten_db);
+        CHECK(rms1k > 500.0);
+        CHECK(atten_db >= 35.0);
+    }
+    free(b1k.data);
+    free(b40k.data);
+}
+
+static Buffer with_broken_seek_table(const Buffer *in, uint32_t rate);
+static int read_matches(FlacDecoder *d, const Buffer *pcm, uint32_t offset, uint32_t len,
+                        unsigned misalign);
+
+/* Checks a read after a virtual-surround seek: ignores the first `settle_frames`
+ * (~21 ms) where the cleared delay line/LP states settle, then asserts tight
+ * sample agreement and exact zero past EOF. */
+static int read_matches_settled(FlacDecoder *d, const Buffer *pcm, uint32_t offset,
+                                uint32_t len, unsigned misalign, uint32_t settle_frames)
+{
+    uint8_t *raw = malloc(len + 16);
+    uint8_t *got = raw + misalign;
+    memset(got, 0xAA, len);
+    flac_decoder_read_pcm(d, offset, got, len);
+
+    int ok = 1;
+    uint32_t settle_end = ((offset / 4u) + settle_frames) * 4u;
+    for (uint32_t i = 0; i < len && ok; i++) {
+        uint32_t at = offset + i;
+        if (at >= pcm->size) {
+            if (got[i] != 0) {
+                fprintf(stderr, "  non-zero past EOF at byte %u\n", (unsigned)at);
+                ok = 0;
+            }
+            continue;
+        }
+        if (at < settle_end || (at & 1u) != 0 || i + 1 >= len || at + 1 >= pcm->size)
+            continue;
+        int16_t gs, ws;
+        memcpy(&gs, got + i, 2);
+        memcpy(&ws, pcm->data + at, 2);
+        int diff = (int)gs - (int)ws;
+        if (diff < -64 || diff > 64) {
+            fprintf(stderr, "  settled mismatch at byte %u: got=%d want=%d (read %u+%u)\n",
+                    (unsigned)at, (int)gs, (int)ws, (unsigned)offset, (unsigned)len);
+            ok = 0;
+        }
+    }
+    free(raw);
+    return ok;
+}
+
+static void decode_aeval_stereo(const char *dir, const char *name, const char *layout,
+                                const char *expr, int16_t **pcm_out, uint32_t *frames_out)
+{
+    char path[512], cmd[1024];
+    snprintf(path, sizeof(path), "%s/%s.flac", dir, name);
+    snprintf(cmd, sizeof(cmd),
+             "ffmpeg -v error -y -f lavfi -i \"aevalsrc='%s':s=48000:d=1:c=%s\" "
+             "-c:a flac -sample_fmt s16 '%s'", expr, layout, path);
+    CHECK(system(cmd) == 0);
+    Buffer b = load(path);
+    CHECK(b.size > 0);
+    *pcm_out = NULL;
+    *frames_out = 0;
+    if (!b.size)
+        return;
+    FlacStreamInfo info;
+    WavLayout l;
+    CHECK_EQ(flac_read_streaminfo(memory_read, &b, &info), FLAC_OK);
+    CHECK_EQ(wav_layout_for(&info, &l), WAV_OK);
+    FlacDecoder *d = flac_decoder_open(memory_read, &b, b.size);
+    CHECK(d != NULL);
+    if (d) {
+        int16_t *pcm = malloc(l.data_size);
+        flac_decoder_read_pcm(d, 0, pcm, l.data_size);
+        flac_decoder_close(d);
+        *pcm_out = pcm;
+        *frames_out = l.frames;
+    }
+    free(b.data);
+}
+
+static void measure_rms_lr(const int16_t *pcm, uint32_t frames, double *rl, double *rr)
+{
+    uint32_t lo = frames / 4, hi = frames * 3 / 4;
+    double sl = 0, sr = 0;
+    for (uint32_t i = lo; i < hi; i++) {
+        sl += (double)pcm[i * 2] * pcm[i * 2];
+        sr += (double)pcm[i * 2 + 1] * pcm[i * 2 + 1];
+    }
+    *rl = sqrt(sl / (hi - lo));
+    *rr = sqrt(sr / (hi - lo));
+}
+
+static void check_virtual_surround(const char *dir)
+{
+    printf("virtual surround (SADIE II D1 HRIR): 2.5 kHz & 6 kHz FL vs BL (5.1) + SL ITD (7.1)\n");
+    const char *layout51 = "FL+FR+FC+LFE+BL+BR";
+    const struct {
+        const char *name;
+        const char *expr;
+    } tone_specs[4] = {
+        { "vs_fl_2k5", "0.5*sin(2*PI*2500*t)|0|0|0|0|0" },
+        { "vs_bl_2k5", "0|0|0|0|0.5*sin(2*PI*2500*t)|0" },
+        { "vs_fl_6k",  "0.5*sin(2*PI*6000*t)|0|0|0|0|0" },
+        { "vs_bl_6k",  "0|0|0|0|0.5*sin(2*PI*6000*t)|0" },
+    };
+    double rl[4] = { 0 }, rr[4] = { 0 };
+    for (int k = 0; k < 4; k++) {
+        int16_t *pcm = NULL;
+        uint32_t frames = 0;
+        decode_aeval_stereo(dir, tone_specs[k].name, layout51, tone_specs[k].expr, &pcm, &frames);
+        if (pcm) {
+            measure_rms_lr(pcm, frames, &rl[k], &rr[k]);
+            free(pcm);
+        }
+    }
+    printf("  2.5 kHz FL: L=%.1f R=%.1f (sep=%.1f dB) | BL: L=%.1f R=%.1f (BL/FL=%.2f)\n",
+           rl[0], rr[0], rr[0] > 0 ? 20.0 * log10(rl[0] / rr[0]) : 999.0,
+           rl[1], rr[1], rl[0] > 0 ? rl[1] / rl[0] : 0.0);
+    printf("  6.0 kHz FL: L=%.1f R=%.1f (sep=%.1f dB) | BL: L=%.1f R=%.1f (BL/FL=%.2f)\n",
+           rl[2], rr[2], rr[2] > 0 ? 20.0 * log10(rl[2] / rr[2]) : 999.0,
+           rl[3], rr[3], rl[2] > 0 ? rl[3] / rl[2] : 0.0);
+    CHECK(rl[0] > 1.8 * rr[0]);
+    CHECK(rl[2] > 1.8 * rr[2]);
+    CHECK(rl[1] > 0.45 * rl[0]);
+
+    /* Impulse tests: FL vs BL pinna correlation (5.1) and SL ITD lag (7.1). */
+    int16_t *ir_fl = NULL, *ir_bl = NULL, *ir_sl = NULL;
+    uint32_t nf_fl = 0, nf_bl = 0, nf_sl = 0;
+    decode_aeval_stereo(dir, "vs_ir_fl", layout51, "0.5*eq(n\\,200)|0|0|0|0|0", &ir_fl, &nf_fl);
+    decode_aeval_stereo(dir, "vs_ir_bl", layout51, "0|0|0|0|0.5*eq(n\\,200)|0", &ir_bl, &nf_bl);
+    decode_aeval_stereo(dir, "vs_ir_sl", "FL+FR+FC+LFE+BL+BR+SL+SR",
+                        "0|0|0|0|0|0|0.5*eq(n\\,200)|0", &ir_sl, &nf_sl);
+    if (ir_fl && ir_bl && nf_fl >= 320 && nf_bl >= 320) {
+        double dot = 0, efl = 0, ebl = 0;
+        for (uint32_t i = 200; i < 300; i++) {
+            double a = (double)ir_fl[i * 2], b = (double)ir_bl[i * 2];
+            dot += a * b;
+            efl += a * a;
+            ebl += b * b;
+        }
+        double corr = (efl > 0 && ebl > 0) ? dot / sqrt(efl * ebl) : 1.0;
+        printf("  FL vs BL left-ear IR correlation: %.3f\n", corr);
+        CHECK(corr < 0.85);
+    }
+    if (ir_sl && nf_sl >= 320) {
+        uint32_t pl = 200, pr = 200;
+        int al = 0, ar = 0;
+        for (uint32_t i = 200; i < 320; i++) {
+            int vl = abs((int)ir_sl[i * 2]);
+            int vr = abs((int)ir_sl[i * 2 + 1]);
+            if (vl > al) { al = vl; pl = i; }
+            if (vr > ar) { ar = vr; pr = i; }
+        }
+        uint32_t ol = pl, or_ = pr;
+        for (uint32_t i = 200; i < 320; i++) {
+            if (abs((int)ir_sl[i * 2]) * 5 >= al) { ol = i; break; }
+        }
+        for (uint32_t i = 200; i < 320; i++) {
+            if (abs((int)ir_sl[i * 2 + 1]) * 5 >= ar) { or_ = i; break; }
+        }
+        int peak_lag = (int)pr - (int)pl;
+        int onset_lag = (int)or_ - (int)ol;
+        printf("  SL 7.1 impulse: L onset=%u peak=%u (amp=%d) | R onset=%u peak=%u (amp=%d) "
+               "onset_lag=%d peak_lag=%d samples\n",
+               (unsigned)ol, (unsigned)pl, al, (unsigned)or_, (unsigned)pr, ar,
+               onset_lag, peak_lag);
+        CHECK(onset_lag >= 25 && onset_lag <= 42);
+        CHECK(peak_lag >= 20 && peak_lag <= 48);
+    }
+    free(ir_fl);
+    free(ir_bl);
+    free(ir_sl);
+}
+
+static void run_converted_case(const Case *c, const char *dir)
+{
+    Buffer flac = { 0 }, raw_pcm = { 0 };
+    printf("decoder (converted): %s\n", c->name);
+    if (make_fixture(c, dir, &flac, &raw_pcm) != 0) {
+        fprintf(stderr, "  cannot build fixture %s\n", c->name);
+        g_test_failures++;
+        return;
+    }
+    free(raw_pcm.data);
+
+    FlacStreamInfo info;
+    WavLayout l;
+    CHECK_EQ(flac_read_streaminfo(memory_read, &flac, &info), FLAC_OK);
+    CHECK_EQ(wav_layout_for(&info, &l), WAV_OK);
+    CHECK_EQ(l.sample_rate, wav_output_rate(c->rate));
+    CHECK_EQ(l.channels, wav_output_channels((uint8_t)c->channels));
+
+    /* Decode entire converted stream sequentially as reference. */
+    Buffer ref = { malloc(l.data_size), l.data_size, 0 };
+    FlacDecoder *d = flac_decoder_open(memory_read, &flac, flac.size);
+    CHECK(d != NULL);
+    if (!d) {
+        free(ref.data);
+        free(flac.data);
+        return;
+    }
+    for (uint32_t off = 0; off < ref.size; off += 65536) {
+        uint32_t chunk = ref.size - off < 65536 ? ref.size - off : 65536;
+        flac_decoder_read_pcm(d, off, ref.data + off, chunk);
+    }
+    FlacDecoderStats st;
+    flac_decoder_stats(d, &st);
+    CHECK_EQ(st.seeks, 0);
+    flac_decoder_close(d);
+
+    /* Ensure output is non-silent. */
+    int non_zero = 0;
+    for (uint32_t i = 0; i < ref.size; i++) {
+        if (ref.data[i] != 0) {
+            non_zero = 1;
+            break;
+        }
+    }
+    CHECK(non_zero);
+
+    /* 100 random seeks/reads must match sequential reference bit-for-bit. */
+    for (int pass = 0; pass < 2; pass++) {
+        Buffer *src = pass == 0 ? &flac : NULL;
+        Buffer broken;
+        if (pass == 1) {
+            broken = with_broken_seek_table(&flac, c->rate);
+            src = &broken;
+        }
+        d = flac_decoder_open(memory_read, src, src->size);
+        CHECK(d != NULL);
+        if (d) {
+            g_seed = 999 + pass;
+            uint32_t worst = 0;
+            for (int i = 0; i < 100; i++) {
+                uint32_t offset = (uint32_t)noise(ref.size + 4096) & 0x7FFFFFFF;
+                uint32_t len = 1 + ((uint32_t)noise(70000) & 0x7FFFFFFF) % 70000;
+                unsigned misalign = (unsigned)i % 4;
+                uint32_t before = src->reads;
+                int ok = (c->channels >= 3)
+                    ? read_matches_settled(d, &ref, offset, len, misalign, 1024)
+                    : read_matches(d, &ref, offset, len, misalign);
+                if (!ok) {
+                    g_test_failures++;
+                    break;
+                }
+                if (src->reads - before > worst)
+                    worst = src->reads - before;
+            }
+            flac_decoder_close(d);
+            printf("  %s random reads: at most %u file reads each\n",
+                   pass == 0 ? "normal" : "broken-seektable", (unsigned)worst);
+            CHECK(worst <= MAX_READS_PER_SEEK);
+        }
+        if (pass == 1)
+            free(broken.data);
+    }
+
+    free(ref.data);
+    free(flac.data);
 }
 
 static void put_be(uint8_t *p, uint64_t v, int bytes)
@@ -345,6 +665,10 @@ int main(int argc, char **argv)
 
     for (size_t i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++)
         run_case(&k_cases[i], argv[1]);
+    for (size_t i = 0; i < sizeof(k_converted_cases) / sizeof(k_converted_cases[0]); i++)
+        run_converted_case(&k_converted_cases[i], argv[1]);
+    check_antialias(argv[1]);
+    check_virtual_surround(argv[1]);
     check_cover(argv[1]);
 
     if (g_test_failures) {

@@ -25,23 +25,64 @@ bool wav_rate_supported(uint32_t rate)
     }
 }
 
+uint32_t wav_output_rate(uint32_t rate)
+{
+    if (rate == 0 || rate > 655350u)
+        return 0;
+    if (wav_rate_supported(rate))
+        return rate;
+    if (rate % 44100u == 0)
+        return 44100u;
+    if (rate % 48000u == 0)
+        return 48000u;
+    if (rate > 44100u && (rate % 11025u) == 0)
+        return 44100u;
+    return 48000u;
+}
+
+uint16_t wav_output_channels(uint8_t channels)
+{
+    if (channels < 1 || channels > 8)
+        return 0;
+    return channels == 1 ? 1 : 2;
+}
+
+uint64_t wav_output_frames(uint64_t in_frames, uint32_t in_rate, uint32_t out_rate)
+{
+    if (in_rate == 0 || out_rate == 0)
+        return 0;
+    if (in_rate == out_rate)
+        return in_frames;
+    if (in_rate > out_rate && (in_rate % out_rate) == 0)
+        return in_frames / (in_rate / out_rate);
+    uint64_t q = in_frames / in_rate;
+    uint64_t r = in_frames % in_rate;
+    return q * out_rate + (r * out_rate) / in_rate;
+}
+
 WavStatus wav_layout_for(const FlacStreamInfo *flac, WavLayout *layout)
 {
-    if (!wav_rate_supported(flac->sample_rate))
+    uint32_t out_rate = wav_output_rate(flac->sample_rate);
+    if (out_rate == 0)
         return WAV_ERR_RATE;
-    if (flac->channels > 2)
+    uint16_t out_ch = wav_output_channels(flac->channels);
+    if (out_ch == 0)
         return WAV_ERR_CHANNELS;
     if (flac->total_samples == 0)
         return WAV_ERR_LENGTH;
 
-    uint32_t block_align = flac->channels * (WAV_BITS_PER_SAMPLE / 8);
-    uint64_t data_size = flac->total_samples * block_align;
+    uint64_t out_frames = wav_output_frames(flac->total_samples, flac->sample_rate, out_rate);
+    if (out_frames == 0)
+        return WAV_ERR_LENGTH;
+
+    uint32_t block_align = out_ch * (WAV_BITS_PER_SAMPLE / 8);
+    uint64_t data_size = out_frames * block_align;
     if (data_size > UINT32_MAX - WAV_DATA_OFFSET)
         return WAV_ERR_TOO_LARGE;
 
-    layout->sample_rate = flac->sample_rate;
-    layout->channels = flac->channels;
-    layout->frames = (uint32_t)flac->total_samples;
+    layout->sample_rate = out_rate;
+    layout->channels = out_ch;
+    layout->frames = (uint32_t)out_frames;
     layout->data_offset = WAV_DATA_OFFSET;
     layout->data_size = (uint32_t)data_size;
     layout->file_size = WAV_DATA_OFFSET + (uint32_t)data_size;
@@ -75,64 +116,54 @@ static uint8_t *put_le32(uint8_t *p, uint32_t v)
 
 /* ------------------------------------------------------------- LIST/INFO */
 
-/* Next code point of a UTF-8 string; U+FFFD for an invalid sequence. */
-static uint32_t utf8_next(const uint8_t **s)
+static bool is_cont(uint8_t b)
 {
-    const uint8_t *p = *s;
-    uint32_t c = *p++;
-    int extra = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
-    if (c >= 0x80 && extra == 0) {
-        *s = p;
-        return 0xFFFD;                  /* stray continuation byte */
-    }
-    c &= 0x7F >> extra;
-    for (; extra > 0; extra--, p++) {
-        if ((*p & 0xC0) != 0x80) {
-            *s = p;
-            return 0xFFFD;              /* truncated sequence */
-        }
-        c = (c << 6) | (*p & 0x3F);
-    }
-    *s = p;
-    return c;
+    return (b & 0xC0) == 0x80;
 }
 
-/* ASCII look-alikes for common characters outside Latin-1. */
-static const char *latin1_fallback(uint32_t c)
-{
-    switch (c) {
-    case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014: case 0x2212:
-        return "-";
-    case 0x2018: case 0x2019: case 0x201A: case 0x2032:
-        return "'";
-    case 0x201C: case 0x201D: case 0x201E: case 0x2033:
-        return "\"";
-    case 0x2026:
-        return "...";
-    default:
-        return "?";
-    }
-}
-
-/* UTF-8 -> Latin-1, NUL-terminated, at most `max` bytes with the NUL.
- * Returns the length with the NUL. */
-static uint32_t to_latin1(const char *utf8, uint8_t *out, uint32_t max)
+/* Copies valid UTF-8 (RFC 3629), replacing invalid bytes with '?',
+ * NUL-terminated, at most `max` bytes with the NUL, cutting only on a
+ * whole character boundary. Returns the length with the NUL. */
+static uint32_t copy_utf8(const char *utf8, uint8_t *out, uint32_t max)
 {
     const uint8_t *s = (const uint8_t *)utf8;
     uint32_t n = 0;
+
     while (*s) {
-        uint32_t c = utf8_next(&s);
-        if (c <= 0xFF) {
-            if (n + 2 > max)
-                break;
-            out[n++] = (uint8_t)c;
-        } else {
-            const char *alt = latin1_fallback(c);
-            uint32_t len = strlen(alt);
+        uint8_t b0 = s[0];
+        uint32_t len = 1;
+        bool valid = false;
+
+        if (b0 < 0x80) {
+            len = 1;
+            valid = true;
+        } else if (b0 >= 0xC2 && b0 <= 0xDF && is_cont(s[1])) {
+            len = 2;
+            valid = true;
+        } else if (b0 >= 0xE0 && b0 <= 0xEF && is_cont(s[1]) && is_cont(s[2]) &&
+                   !(b0 == 0xE0 && s[1] < 0xA0) &&
+                   !(b0 == 0xED && s[1] >= 0xA0)) {
+            len = 3;
+            valid = true;
+        } else if (b0 >= 0xF0 && b0 <= 0xF4 && is_cont(s[1]) && is_cont(s[2]) &&
+                   is_cont(s[3]) &&
+                   !(b0 == 0xF0 && s[1] < 0x90) &&
+                   !(b0 == 0xF4 && s[1] >= 0x90)) {
+            len = 4;
+            valid = true;
+        }
+
+        if (valid) {
             if (n + len + 1 > max)
                 break;
-            memcpy(out + n, alt, len);
+            memcpy(out + n, s, len);
             n += len;
+            s += len;
+        } else {
+            if (n + 2 > max)
+                break;
+            out[n++] = '?';
+            s += 1;
         }
     }
     out[n++] = '\0';
@@ -144,14 +175,14 @@ static bool is_digit(char c)
     return c >= '0' && c <= '9';
 }
 
-/* Latin-1 output is never longer than its UTF-8 input, and ASCII
- * fallbacks never longer than the character they replace. */
+/* Validated UTF-8 output is never longer than its input (invalid bytes
+ * become single-byte '?'). */
 #define INFO_TEXT_MAX (FLAC_TAG_MAX + 1)
 
 /* One INFO subchunk: id, size, NUL-terminated text, padded to even. */
 static uint8_t *put_info(uint8_t *p, const char id[4], const char *utf8)
 {
-    uint32_t len = to_latin1(utf8, p + RIFF_CHUNK_HEADER, INFO_TEXT_MAX);
+    uint32_t len = copy_utf8(utf8, p + RIFF_CHUNK_HEADER, INFO_TEXT_MAX);
     put_tag(p, id);
     put_le32(p + 4, len);
     if (len & 1)
