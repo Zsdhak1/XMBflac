@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Playback support for FLAC files up to 655350 Hz and 1–8 channels (11-tap
+  half-band anti-aliased FIR for even decimation ratios, Q15 linear
+  resampling for non-integer ratios, sequential CRC-16 bypass with full CRC
+  on seeks, and a 3-tier 133/222/333 MHz dynamic CPU floor), keeping
+  native-rate 1/2-channel files on zero-overhead passthrough
+  (thanks @Zsdhak1).
+- VFPU-accelerated 80-tap HRIR headphone virtual surround for 3–8 channel
+  FLACs using horizontal-plane SADIE II D1 responses from OpenAL Soft on a
+  dedicated `PSP_THREAD_ATTR_VFPU` kernel worker thread (with portable C
+  fallback and `-DXMBFLAC_VIRTUAL_SURROUND=0` ITU-R BS.775 option)
+  (thanks @Zsdhak1).
+
 ### Changed
 
 - A FLAC track's Information shows the bits per sample and channels of the

@@ -554,6 +554,7 @@ typedef struct
     drflac_uint16 crc16;
     drflac_cache_t crc16Cache;              /* A cache for optimizing CRC calculations. This is filled when when the L1 cache is reloaded. */
     drflac_uint32 crc16CacheIgnoredBytes;   /* The number of bytes to ignore when updating the CRC-16 from the CRC-16 cache. */
+    drflac_bool32 skipCRC16;                /* XMBflac: skip CRC-16 during sequential reads; keep on during seeks. */
 } drflac_bs;
 
 typedef union
@@ -2200,6 +2201,9 @@ static DRFLAC_INLINE void drflac__reset_crc16(drflac_bs* bs)
 
 static DRFLAC_INLINE void drflac__update_crc16(drflac_bs* bs)
 {
+    if (bs->skipCRC16) {
+        return;
+    }
     if (bs->crc16CacheIgnoredBytes == 0) {
         bs->crc16 = drflac_crc16_cache(bs->crc16, bs->crc16Cache);
     } else {
@@ -5826,14 +5830,18 @@ static drflac_result drflac__decode_flac_frame(drflac* pFlac)
     }
 
 #ifndef DR_FLAC_NO_CRC
-    actualCRC16 = drflac__flush_crc16(&pFlac->bs);
+    if (!pFlac->bs.skipCRC16) {
+        actualCRC16 = drflac__flush_crc16(&pFlac->bs);
+    } else {
+        actualCRC16 = 0;
+    }
 #endif
     if (!drflac__read_uint16(&pFlac->bs, 16, &desiredCRC16)) {
         return DRFLAC_AT_END;
     }
 
 #ifndef DR_FLAC_NO_CRC
-    if (actualCRC16 != desiredCRC16) {
+    if (!pFlac->bs.skipCRC16 && actualCRC16 != desiredCRC16) {
         return DRFLAC_CRC_MISMATCH;    /* CRC mismatch. */
     }
 #endif
@@ -5871,7 +5879,11 @@ static drflac_result drflac__seek_flac_frame(drflac* pFlac)
 
     /* CRC. */
 #ifndef DR_FLAC_NO_CRC
-    actualCRC16 = drflac__flush_crc16(&pFlac->bs);
+    if (!pFlac->bs.skipCRC16) {
+        actualCRC16 = drflac__flush_crc16(&pFlac->bs);
+    } else {
+        actualCRC16 = 0;
+    }
 #endif
     if (!drflac__read_uint16(&pFlac->bs, 16, &desiredCRC16)) {
         result = DRFLAC_AT_END;
@@ -5879,7 +5891,7 @@ static drflac_result drflac__seek_flac_frame(drflac* pFlac)
     }
 
 #ifndef DR_FLAC_NO_CRC
-    if (actualCRC16 != desiredCRC16) {
+    if (!pFlac->bs.skipCRC16 && actualCRC16 != desiredCRC16) {
         result = DRFLAC_CRC_MISMATCH;   /* CRC mismatch. */
         goto error;
     }

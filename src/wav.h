@@ -4,8 +4,9 @@
  * Pure code, no system calls.
  *
  * The XMB plays 16-bit PCM WAV with 1 or 2 channels at the rates in
- * wav_rate_supported(). FLAC files that map onto that without resampling
- * or downmixing are supported; the others are left alone (not listed).
+ * wav_rate_supported(). FLAC files with 1..8 channels and any sample rate
+ * up to 655350 Hz are supported by downmixing and resampling on the fly;
+ * supported 1/2-channel files pass straight through without resampling.
  *
  * The layout is the same for every file, whatever its tags or cover:
  *
@@ -52,15 +53,20 @@ typedef enum {
 
 bool wav_rate_supported(uint32_t rate);
 
+/* Maps an input FLAC sample rate / channel count / frame count to the
+ * virtual WAV output format. Rate or channel helpers return 0 if invalid. */
+uint32_t wav_output_rate(uint32_t in_rate);
+uint16_t wav_output_channels(uint8_t in_channels);
+uint64_t wav_output_frames(uint64_t in_frames, uint32_t in_rate, uint32_t out_rate);
+
 /* Computes the virtual WAV for a FLAC stream. */
 WavStatus wav_layout_for(const FlacStreamInfo *flac, WavLayout *layout);
 
 /*
  * Writes the WAV_HEADER_SIZE bytes before the cover for `layout`. `tags` (may be
  * NULL) become a LIST/INFO chunk: TITLE -> INAM, ARTIST -> IART, ALBUM ->
- * IPRD, DATE -> ICRD (the year only), GENRE -> IGNR. The XMB reads them
- * as Latin-1: other characters are replaced by an ASCII look-alike (dashes,
- * typographic quotes, ellipsis) or '?'.
+ * IPRD, DATE -> ICRD (the year only), GENRE -> IGNR. Tags are stored as
+ * validated UTF-8; invalid byte sequences are replaced with '?'.
  */
 void wav_write_header(const WavLayout *layout, const FlacTags *tags,
                       uint8_t out[WAV_HEADER_SIZE]);

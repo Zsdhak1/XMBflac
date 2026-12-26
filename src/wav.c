@@ -25,23 +25,64 @@ bool wav_rate_supported(uint32_t rate)
     }
 }
 
+uint32_t wav_output_rate(uint32_t rate)
+{
+    if (rate == 0 || rate > 655350u)
+        return 0;
+    if (wav_rate_supported(rate))
+        return rate;
+    if (rate % 44100u == 0)
+        return 44100u;
+    if (rate % 48000u == 0)
+        return 48000u;
+    if (rate > 44100u && (rate % 11025u) == 0)
+        return 44100u;
+    return 48000u;
+}
+
+uint16_t wav_output_channels(uint8_t channels)
+{
+    if (channels < 1 || channels > 8)
+        return 0;
+    return channels == 1 ? 1 : 2;
+}
+
+uint64_t wav_output_frames(uint64_t in_frames, uint32_t in_rate, uint32_t out_rate)
+{
+    if (in_rate == 0 || out_rate == 0)
+        return 0;
+    if (in_rate == out_rate)
+        return in_frames;
+    if (in_rate > out_rate && (in_rate % out_rate) == 0)
+        return in_frames / (in_rate / out_rate);
+    uint64_t q = in_frames / in_rate;
+    uint64_t r = in_frames % in_rate;
+    return q * out_rate + (r * out_rate) / in_rate;
+}
+
 WavStatus wav_layout_for(const FlacStreamInfo *flac, WavLayout *layout)
 {
-    if (!wav_rate_supported(flac->sample_rate))
+    uint32_t out_rate = wav_output_rate(flac->sample_rate);
+    if (out_rate == 0)
         return WAV_ERR_RATE;
-    if (flac->channels > 2)
+    uint16_t out_ch = wav_output_channels(flac->channels);
+    if (out_ch == 0)
         return WAV_ERR_CHANNELS;
     if (flac->total_samples == 0)
         return WAV_ERR_LENGTH;
 
-    uint32_t block_align = flac->channels * (WAV_BITS_PER_SAMPLE / 8);
-    uint64_t data_size = flac->total_samples * block_align;
+    uint64_t out_frames = wav_output_frames(flac->total_samples, flac->sample_rate, out_rate);
+    if (out_frames == 0)
+        return WAV_ERR_LENGTH;
+
+    uint32_t block_align = out_ch * (WAV_BITS_PER_SAMPLE / 8);
+    uint64_t data_size = out_frames * block_align;
     if (data_size > UINT32_MAX - WAV_DATA_OFFSET)
         return WAV_ERR_TOO_LARGE;
 
-    layout->sample_rate = flac->sample_rate;
-    layout->channels = flac->channels;
-    layout->frames = (uint32_t)flac->total_samples;
+    layout->sample_rate = out_rate;
+    layout->channels = out_ch;
+    layout->frames = (uint32_t)out_frames;
     layout->data_offset = WAV_DATA_OFFSET;
     layout->data_size = (uint32_t)data_size;
     layout->file_size = WAV_DATA_OFFSET + (uint32_t)data_size;

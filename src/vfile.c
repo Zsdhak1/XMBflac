@@ -62,6 +62,7 @@ typedef struct {
     FlacDecoder *decoder;           /* NULL until the first audio read */
     bool decoder_failed;
     u32 next_offset;                /* PCM offset where the last read ended */
+    int clock_floor_mhz;            /* dynamic CPU tier for this track */
     u32 reads, read_us, max_read_us;
 } VFile;
 
@@ -187,8 +188,10 @@ static int open_job(void *arg)
     if (!cover_prepare(read_at, &reader, &picture, WAV_COVER_SLOT, &v->cover) && picture.length)
         LOG_D("cover not usable (%u bytes): %s", (unsigned)picture.length, job->path);
 
-    LOG_I("open fd %08X: %u Hz, %u ch, %u s, \"%s\", cover %ux%u: %s", (unsigned)job->fd,
-          (unsigned)v->layout.sample_rate, (unsigned)v->layout.channels,
+    v->clock_floor_mhz = cpu_clock_floor_for(info.sample_rate, info.channels);
+    LOG_I("open fd %08X: in %u Hz/%u ch -> out %u Hz/%u ch (floor %d MHz), %u s, \"%s\", cover %ux%u: %s",
+          (unsigned)job->fd, (unsigned)info.sample_rate, (unsigned)info.channels,
+          (unsigned)v->layout.sample_rate, (unsigned)v->layout.channels, v->clock_floor_mhz,
           (unsigned)(v->layout.frames / v->layout.sample_rate), tags.value[FLAC_TAG_TITLE],
           (unsigned)v->cover.width, (unsigned)v->cover.height, job->path);
     return 0;
@@ -259,8 +262,8 @@ typedef struct {
 /* Decoder step hook: on the extended stack, k1 = 0, lock held. */
 static void clock_step(void *arg)
 {
-    (void)arg;
-    cpu_clock_hold();
+    const VFile *v = arg;
+    cpu_clock_hold(v->clock_floor_mhz);
 }
 
 /* On the extended stack, k1 = 0, lock held. */
@@ -276,7 +279,7 @@ static int pcm_job(void *arg)
         if (v->decoder) {
             /* Checked before every decoding step: the screen may turn
              * off, and the clock drop, in the middle of a read. */
-            flac_decoder_set_step_hook(v->decoder, clock_step, NULL);
+            flac_decoder_set_step_hook(v->decoder, clock_step, v);
         } else {
             v->decoder_failed = true;
             LOG_E("cannot open decoder for fd %08X, playing silence", (unsigned)v->fd);
