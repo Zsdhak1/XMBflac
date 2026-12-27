@@ -248,7 +248,8 @@ static bool prime_fir_hist(FlacDecoder *d, uint64_t out_frame, uint32_t p, uint6
             return false;
         uint32_t dst_idx = (uint32_t)(lo - first);
         uint32_t want = (uint32_t)(hi - lo);
-        read_2x_frames(d, d->fir_hist + dst_idx * ch, want, p);
+        if (read_2x_frames(d, d->fir_hist + dst_idx * ch, want, p) < want)
+            return false;
     }
     d->fir_valid = true;
     return true;
@@ -287,6 +288,11 @@ static uint32_t decode_decimate(FlacDecoder *d, uint64_t frame, int16_t *out, ui
         uint32_t got_2x = 0;
         if (avail_2x > 0)
             got_2x = read_2x_frames(d, work + FIR_HIST_LEN * ch, avail_2x, p);
+        /* A decoding error: stop at the last whole frame, so the next read
+         * seeks to its place instead of going on from here. */
+        bool failed = got_2x < avail_2x;
+        if (failed)
+            chunk = got_2x / 2;
         if (got_2x < need_2x) {
             memset(work + (FIR_HIST_LEN + got_2x) * ch, 0,
                    (need_2x - got_2x) * ch * sizeof(int16_t));
@@ -304,8 +310,12 @@ static uint32_t decode_decimate(FlacDecoder *d, uint64_t frame, int16_t *out, ui
             }
         }
 
-        memcpy(d->fir_hist, work + need_2x * ch, FIR_HIST_LEN * ch * sizeof(int16_t));
         done += chunk;
+        if (failed) {
+            d->fir_valid = false;
+            break;
+        }
+        memcpy(d->fir_hist, work + need_2x * ch, FIR_HIST_LEN * ch * sizeof(int16_t));
     }
     return done;
 }

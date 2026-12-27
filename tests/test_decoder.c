@@ -396,6 +396,42 @@ static void check_virtual_surround(const char *dir)
     free(ir_sl);
 }
 
+/* memory_read, but a part of the file cannot be read, as on a bad sector. */
+typedef struct {
+    Buffer *file;
+    uint32_t hole, hole_end;
+} DamagedFile;
+
+static int damaged_read(void *ctx, uint32_t offset, void *buf, uint32_t len)
+{
+    DamagedFile *f = ctx;
+    if (offset >= f->hole && offset < f->hole_end)
+        return 0;
+    if (offset < f->hole && len > f->hole - offset)
+        len = f->hole - offset;
+    return memory_read(f->file, offset, buf, len);
+}
+
+/* After the damaged part, the rest must still play in its place. */
+static void check_recovery(Buffer *flac, const Buffer *ref)
+{
+    DamagedFile f = { flac, flac->size / 4, flac->size / 4 + 20000 };
+    FlacDecoder *d = flac_decoder_open(damaged_read, &f, flac->size);
+    CHECK(d != NULL);
+    if (!d)
+        return;
+    uint8_t *pcm = malloc(ref->size);
+    for (uint32_t off = 0; off < ref->size; off += 16384) {
+        uint32_t left = ref->size - off;
+        flac_decoder_read_pcm(d, off, pcm + off, left < 16384 ? left : 16384);
+    }
+    flac_decoder_close(d);
+    CHECK(memcmp(pcm, ref->data, ref->size) != 0);      /* it is damaged */
+    uint32_t half = ref->size / 2;
+    CHECK(memcmp(pcm + half, ref->data + half, ref->size - half) == 0);
+    free(pcm);
+}
+
 static void run_converted_case(const Case *c, const char *dir)
 {
     Buffer flac = { 0 }, raw_pcm = { 0 };
@@ -441,6 +477,8 @@ static void run_converted_case(const Case *c, const char *dir)
         }
     }
     CHECK(non_zero);
+    if (c->channels <= 2)
+        check_recovery(&flac, &ref);
 
     /* 100 random seeks/reads must match sequential reference bit-for-bit. */
     for (int pass = 0; pass < 2; pass++) {
