@@ -396,6 +396,32 @@ static void check_virtual_surround(const char *dir)
     free(ir_sl);
 }
 
+/* Frame `at` of the source at twice the output rate, 0 outside of it. */
+static int32_t source_2x(const Buffer *pcm, unsigned ch, unsigned c, uint32_t ratio, int64_t at)
+{
+    int64_t frames = pcm->size / (2 * ch) / (ratio / 2);
+    if (at < 0 || at >= frames)
+        return 0;
+    const int16_t *in = (const int16_t *)pcm->data + c;
+    return ratio == 2 ? in[at * ch] : (in[at * 2 * ch] + in[(at * 2 + 1) * ch] + 1) >> 1;
+}
+
+/* Hi-Res output against the filter applied directly to the source PCM. */
+static void check_filter(const Buffer *pcm, const Buffer *ref, unsigned ch, uint32_t ratio)
+{
+    static const int32_t k_filter[11] = { 459, 0, -2195, 0, 9928, 16384, 9928, 0, -2195, 0, 459 };
+    const int16_t *out = (const int16_t *)ref->data;
+    int wrong = 0;
+    for (uint32_t i = 0; i < ref->size / 2; i++) {
+        int32_t sum = 16384;                /* to round */
+        for (int k = 0; k < 11; k++)
+            sum += k_filter[k] * source_2x(pcm, ch, i % ch, ratio, (int64_t)(i / ch) * 2 + k - 5);
+        sum >>= 15;
+        wrong += out[i] != (sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum);
+    }
+    CHECK_EQ(wrong, 0);
+}
+
 /* memory_read, but a part of the file cannot be read, as on a bad sector. */
 typedef struct {
     Buffer *file;
@@ -441,7 +467,6 @@ static void run_converted_case(const Case *c, const char *dir)
         g_test_failures++;
         return;
     }
-    free(raw_pcm.data);
 
     FlacStreamInfo info;
     WavLayout l;
@@ -455,6 +480,7 @@ static void run_converted_case(const Case *c, const char *dir)
     FlacDecoder *d = flac_decoder_open(memory_read, &flac, flac.size);
     CHECK(d != NULL);
     if (!d) {
+        free(raw_pcm.data);
         free(ref.data);
         free(flac.data);
         return;
@@ -477,8 +503,11 @@ static void run_converted_case(const Case *c, const char *dir)
         }
     }
     CHECK(non_zero);
-    if (c->channels <= 2)
+    if (c->channels <= 2) {
+        check_filter(&raw_pcm, &ref, c->channels, c->rate / l.sample_rate);
         check_recovery(&flac, &ref);
+    }
+    free(raw_pcm.data);
 
     /* 100 random seeks/reads must match sequential reference bit-for-bit. */
     for (int pass = 0; pass < 2; pass++) {

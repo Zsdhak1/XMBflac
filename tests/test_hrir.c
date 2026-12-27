@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * XMBflac - tests for hrir.c: the output against a direct convolution of each
- * channel with the response of its speaker to each ear, for every layout.
+ * channel with the response of its speaker to each ear, for every layout. The
+ * low-frequency channel is filtered instead, and goes to both ears alike.
  */
 #include <math.h>
 #include <stdbool.h>
@@ -12,6 +13,7 @@
 #include "test.h"
 
 #define FRAMES 4000
+#define RATE   48000
 
 typedef const float (*Filter)[HRIR_PADDED];
 
@@ -57,7 +59,7 @@ static void against_convolution(unsigned channels)
         in[i] = (int16_t)(rand() % 8000 - 4000);
 
     /* In pieces of any size: they must join without a seam. */
-    HrirState *s = hrir_create(48000);
+    HrirState *s = hrir_create(RATE);
     CHECK(s != NULL);
     for (unsigned done = 0; done < FRAMES;) {
         unsigned n = 1 + (unsigned)rand() % 700;
@@ -68,23 +70,28 @@ static void against_convolution(unsigned channels)
     }
     hrir_destroy(s);
 
-    double worst = 0;
+    double worst = 0, low = 0;
     for (int i = 0; i < FRAMES; i++) {
         double ears[2] = { 0, 0 };
         for (unsigned c = 0; c < channels; c++) {
             int speaker = k_layouts[channels][c];
-            for (int t = 0; speaker != LFE && t < HRIR_TAPS && t <= i; t++) {
+            if (speaker == LFE) {           /* one-pole low-pass at 240 Hz */
+                low += 1508.0 / RATE * (in[(unsigned)i * channels + c] - low);
+                ears[0] += 0.28 * low;
+                ears[1] += 0.28 * low;
+                continue;
+            }
+            for (int t = 0; t < HRIR_TAPS && t <= i; t++) {
                 double x = in[(unsigned)(i - t) * channels + c], left, right;
                 response(speaker, t, &left, &right);
                 ears[0] += x * left;
                 ears[1] += x * right;
             }
         }
-        /* The low-frequency channel goes to both ears alike. */
-        double d0 = out[i * 2] - ears[0], d1 = out[i * 2 + 1] - ears[1];
-        worst = fmax(worst, channels >= 6 ? fabs(d0 - d1) : fmax(fabs(d0), fabs(d1)));
+        for (int ear = 0; ear < 2; ear++)
+            worst = fmax(worst, fabs(out[i * 2 + ear] - ears[ear]));
     }
-    CHECK(worst < 1.1);
+    CHECK(worst < 0.6);                     /* only the rounding */
 }
 
 /* The VFPU reads whole groups of 4: each copy must be the same, shifted. */
