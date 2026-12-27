@@ -16,11 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - FLAC files at 88.2, 96, 176.4 and 192 kHz, and with 3 to 8 channels up to
   48 kHz, are now listed and played, converted on the fly to 44.1 or 48 kHz
   stereo (thanks @Zsdhak1).
-- VFPU-accelerated 80-tap HRIR headphone virtual surround for 3–8 channel
-  FLACs using horizontal-plane SADIE II D1 responses from OpenAL Soft on a
-  dedicated `PSP_THREAD_ATTR_VFPU` kernel worker thread (with portable C
-  fallback and `-DXMBFLAC_VIRTUAL_SURROUND=0` ITU-R BS.775 option)
-  (thanks @Zsdhak1).
+- Virtual surround for files with 3 to 8 channels: over headphones, each
+  channel sounds as if it came from its own speaker around you (thanks
+  @Zsdhak1).
 
 ### Changed
 

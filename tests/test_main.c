@@ -14,6 +14,7 @@ int main(void)
     test_cover();
     test_xmb();
     test_clock();
+    test_hrir();
 
     if (g_test_failures) {
         fprintf(stderr, "%d check(s) failed\n", g_test_failures);

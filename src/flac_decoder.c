@@ -6,8 +6,7 @@
  * - Mono and stereo at a rate the XMB plays: as they are, no extra memory.
  * - Stereo or mono at 88.2, 96, 176.4 or 192 kHz: averaged down to twice the
  *   output rate, then halved with a half-band FIR filter.
- * - 3..8 channels: mixed to stereo, with VFPU virtual surround (hrir.c), or
- *   a plain ITU-R BS.775 downmix with -DXMBFLAC_VIRTUAL_SURROUND=0.
+ * - 3..8 channels: mixed to stereo with virtual surround (hrir.c).
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -29,13 +28,6 @@
 
 /* Scratch sample buffer for multi-channel downmixing (8 KiB). */
 #define RAW_BUF_SAMPLES 4096
-
-/* Enable VFPU-accelerated SADIE II D1 HRIR virtual surround for 3..8-channel
- * FLACs (OpenAL Soft Default HRTF). Set to 0 to build the plain ITU-R BS.775
- * linear stereo downmixer. */
-#ifndef XMBFLAC_VIRTUAL_SURROUND
-#define XMBFLAC_VIRTUAL_SURROUND 1
-#endif
 
 /* Output frames decimated at a time. */
 #define DECIM_CHUNK     256
@@ -73,9 +65,7 @@ struct FlacDecoder {
     DecodeMode mode;
     uint32_t decim;                 /* in_rate / out_rate in MODE_DECIMATE: 2 or 4 */
     int16_t *raw_buf;               /* allocated only in MODE_DOWNMIX */
-#if XMBFLAC_VIRTUAL_SURROUND
     HrirState *hrir;                /* allocated only in MODE_DOWNMIX */
-#endif
     int16_t fir_hist[FIR_HIST_LEN * 2];
     bool fir_valid;
     FlacDecoderStats stats;
@@ -181,68 +171,11 @@ static inline int16_t clamp_s16(int32_t v)
     return (int16_t)v;
 }
 
-#if !XMBFLAC_VIRTUAL_SURROUND
-/* ITU-R BS.775 Q14 fixed-point downmix of standard FLAC channel layouts
- * (3..8 channels) to interleaved stereo. */
-static void downmix_to_stereo(const int16_t *src, int16_t *dst, uint32_t frames,
-                              unsigned ch)
-{
-    switch (ch) {
-    case 3: /* FL, FR, FC */
-        for (uint32_t i = 0; i < frames; i++, src += 3, dst += 2) {
-            int32_t fc = (int32_t)src[2] * 8192;
-            dst[0] = clamp_s16(((int32_t)src[0] * 11585 + fc) >> 14);
-            dst[1] = clamp_s16(((int32_t)src[1] * 11585 + fc) >> 14);
-        }
-        break;
-    case 4: /* FL, FR, BL, BR */
-        for (uint32_t i = 0; i < frames; i++, src += 4, dst += 2) {
-            dst[0] = clamp_s16(((int32_t)src[0] * 11585 + (int32_t)src[2] * 8192) >> 14);
-            dst[1] = clamp_s16(((int32_t)src[1] * 11585 + (int32_t)src[3] * 8192) >> 14);
-        }
-        break;
-    case 5: /* FL, FR, FC, BL, BR */
-        for (uint32_t i = 0; i < frames; i++, src += 5, dst += 2) {
-            int32_t fc = (int32_t)src[2] * 8192;
-            dst[0] = clamp_s16(((int32_t)src[0] * 11585 + fc + (int32_t)src[3] * 8192) >> 14);
-            dst[1] = clamp_s16(((int32_t)src[1] * 11585 + fc + (int32_t)src[4] * 8192) >> 14);
-        }
-        break;
-    case 6: /* FL, FR, FC, LFE, BL, BR */
-        for (uint32_t i = 0; i < frames; i++, src += 6, dst += 2) {
-            int32_t common = (int32_t)src[2] * 7241 + (int32_t)src[3] * 3620;
-            dst[0] = clamp_s16(((int32_t)src[0] * 10240 + common + (int32_t)src[4] * 7241) >> 14);
-            dst[1] = clamp_s16(((int32_t)src[1] * 10240 + common + (int32_t)src[5] * 7241) >> 14);
-        }
-        break;
-    case 7: /* FL, FR, FC, LFE, BC, SL, SR */
-        for (uint32_t i = 0; i < frames; i++, src += 7, dst += 2) {
-            int32_t common = (int32_t)src[2] * 6788 + (int32_t)src[3] * 3394 +
-                             (int32_t)src[4] * 4800;
-            dst[0] = clamp_s16(((int32_t)src[0] * 9600 + common + (int32_t)src[5] * 6788) >> 14);
-            dst[1] = clamp_s16(((int32_t)src[1] * 9600 + common + (int32_t)src[6] * 6788) >> 14);
-        }
-        break;
-    default: /* 8: FL, FR, FC, LFE, BL, BR, SL, SR */
-        for (uint32_t i = 0; i < frames; i++, src += 8, dst += 2) {
-            int32_t common = (int32_t)src[2] * 6505 + (int32_t)src[3] * 3253;
-            dst[0] = clamp_s16(((int32_t)src[0] * 9200 + common +
-                                (int32_t)src[4] * 5793 + (int32_t)src[6] * 5793) >> 14);
-            dst[1] = clamp_s16(((int32_t)src[1] * 9200 + common +
-                                (int32_t)src[5] * 5793 + (int32_t)src[7] * 5793) >> 14);
-        }
-        break;
-    }
-}
-#endif
-
 static bool seek_input(FlacDecoder *d, uint64_t in_frame)
 {
     if (d->flac->currentPCMFrame == in_frame)
         return true;
-#if XMBFLAC_VIRTUAL_SURROUND
     hrir_reset(d->hrir);
-#endif
     return drflac_seek_to_pcm_frame(d->flac, in_frame) != DRFLAC_FALSE;
 }
 
@@ -264,11 +197,7 @@ static uint32_t read_input_stereo(FlacDecoder *d, int16_t *dst, uint32_t frames)
         uint32_t got = (uint32_t)drflac_read_pcm_frames_s16(flac, want, d->raw_buf);
         if (got == 0)
             break;
-#if XMBFLAC_VIRTUAL_SURROUND
         hrir_process(d->hrir, d->raw_buf, dst + done * 2, got, d->in_channels);
-#else
-        downmix_to_stereo(d->raw_buf, dst + done * 2, got, d->in_channels);
-#endif
         done += got;
         if (got < want)
             break;
@@ -435,9 +364,6 @@ FlacDecoder *flac_decoder_open(FlacReadFn read, void *ctx, uint32_t file_size)
             mem_free(d);
             return NULL;
         }
-    }
-#if XMBFLAC_VIRTUAL_SURROUND
-    if (d->mode == MODE_DOWNMIX) {
         d->hrir = hrir_create(d->out_rate);
         if (!d->hrir) {
             mem_free(d->raw_buf);
@@ -446,7 +372,6 @@ FlacDecoder *flac_decoder_open(FlacReadFn read, void *ctx, uint32_t file_size)
             return NULL;
         }
     }
-#endif
 
     /*
      * Ignore the file's seek table and always use dr_flac's binary search
@@ -464,9 +389,7 @@ void flac_decoder_close(FlacDecoder *d)
     if (!d)
         return;
     drflac_close(d->flac);
-#if XMBFLAC_VIRTUAL_SURROUND
     hrir_destroy(d->hrir);
-#endif
     mem_free(d->raw_buf);
     mem_free(d);
 }

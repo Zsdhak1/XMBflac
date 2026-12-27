@@ -127,7 +127,8 @@ $(BUILD)/$(TARGET).prx: $(BUILD)/$(TARGET).elf
 
 # Zip laid out like the root of the Memory Stick: extract it there, then add
 # "vsh, ms0:/SEPLUGINS/xmbflac.prx, on" to SEPLUGINS/PLUGINS.TXT. The GPL
-# requires the license text to travel with the binary.
+# and the Apache License (the virtual surround's data) require their texts to
+# travel with the binary.
 PKG := $(TARGET)-$(VERSION)-$(VARIANT)
 
 dist: $(BUILD)/$(TARGET).prx
@@ -135,7 +136,9 @@ dist: $(BUILD)/$(TARGET).prx
 	mkdir -p $(DIST)/$(PKG)/SEPLUGINS
 	cp $< $(DIST)/$(PKG)/SEPLUGINS/
 	cp LICENSE $(DIST)/$(PKG)/LICENSE.txt
-	cd $(DIST)/$(PKG) && zip -qr ../$(PKG).zip SEPLUGINS LICENSE.txt
+	cat third_party/sadie_ii/README.md third_party/sadie_ii/LICENSE \
+	    > $(DIST)/$(PKG)/LICENSE-SADIE-II.txt
+	cd $(DIST)/$(PKG) && zip -qr ../$(PKG).zip SEPLUGINS LICENSE.txt LICENSE-SADIE-II.txt
 	rm -rf $(DIST)/$(PKG)
 	@echo "package: $(DIST)/$(PKG).zip"
 

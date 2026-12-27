@@ -191,7 +191,8 @@ static int open_job(void *arg)
         LOG_D("cover not usable (%u bytes): %s", (unsigned)picture.length, job->path);
 
     v->clock_floor_mhz = cpu_clock_floor_for(info.sample_rate, info.channels);
-    LOG_I("open fd %08X: in %u Hz/%u ch -> out %u Hz/%u ch (floor %d MHz), %u s, \"%s\", cover %ux%u: %s",
+    LOG_I("open fd %08X: in %u Hz/%u ch -> out %u Hz/%u ch (floor %d MHz), %u s, \"%s\", "
+          "cover %ux%u: %s",
           (unsigned)job->fd, (unsigned)info.sample_rate, (unsigned)info.channels,
           (unsigned)v->layout.sample_rate, (unsigned)v->layout.channels, v->clock_floor_mhz,
           (unsigned)(v->layout.frames / v->layout.sample_rate), tags.value[FLAC_TAG_TITLE],

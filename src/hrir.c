@@ -10,6 +10,7 @@
 #include "mem.h"
 #include "vfpu_worker.h"
 
+#define LFE_GAIN   0.28f             /* scaled like the filters (HEADROOM_GAIN) */
 #define HRIR_CHUNK 128
 #define HRIR_HIST  (HRIR_TAPS - 1)   /* 79 */
 #define HRIR_BUF   216               /* >= 79 + 128 + 4, multiple of 4 (864 B, 16-byte aligned) */
@@ -129,7 +130,10 @@ static void run_chunk_loop(HrirState *s, const int16_t *src, int16_t *dst,
             case 4: bl = (float)sp[2]; br = (float)sp[3]; break;
             case 5: fc = (float)sp[2]; bl = (float)sp[3]; br = (float)sp[4]; break;
             case 6: fc = (float)sp[2]; bl = (float)sp[4]; br = (float)sp[5]; break;
-            case 7: fc = (float)sp[2]; bc = (float)sp[4]; sl = (float)sp[5]; sr = (float)sp[6]; break;
+            case 7:
+                fc = (float)sp[2]; bc = (float)sp[4];
+                sl = (float)sp[5]; sr = (float)sp[6];
+                break;
             default: /* 8 */
                 fc = (float)sp[2]; bl = (float)sp[4]; br = (float)sp[5];
                 sl = (float)sp[6]; sr = (float)sp[7];
@@ -217,7 +221,7 @@ static void run_chunk_loop(HrirState *s, const int16_t *src, int16_t *dst,
             if (has_lfe) {
                 float x = (float)lp_src[3];
                 lp_lfe += alpha * (x - lp_lfe);
-                out_m += lp_lfe * 0.35f;
+                out_m += lp_lfe * LFE_GAIN;
             }
 
             dp[0] = clamp_f_s16(out_m + out_s);

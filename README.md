@@ -92,12 +92,9 @@ Rules:
   48 kHz. The others stay hidden.
 - Files above 48 kHz are converted on the fly to 44.1 or 48 kHz, the most the
   XMB plays, by averaging and a half-band FIR filter.
-- Multi-channel files (3..8 channels) are rendered to stereo at the output
-  sample rate with 80-tap horizontal-plane HRIR convolution from OpenAL Soft's
-  `Default HRTF.mhr` (SADIE II subject D1), using symmetric Mid/Side
-  decomposition and 4-phase 16-byte-aligned kernels accelerated on the PSP
-  VFPU (`lv.q` / `vdot.q`) inside a dedicated `PSP_THREAD_ATTR_VFPU` kernel
-  worker thread (with a portable C fallback).
+- Files with 3 to 8 channels are mixed to stereo with virtual surround: over
+  headphones, each channel sounds as if it came from its own speaker around
+  you. `src/hrir.c` does it on the VFPU, in a thread of its own.
 - With the screen off, the XMB lowers the CPU to 37 MHz. While a track plays,
   `src/cpu_clock.c` hooks those requests and keeps it at 95 MHz (up to 48 kHz),
   166 MHz (88.2 and 96 kHz) or 333 MHz (176.4 and 192 kHz, or more than two
@@ -127,11 +124,6 @@ make test               # host unit tests (no PSP toolchain needed)
 | `debug` | Writes `xmbflac_log.txt` to the root of the device the plugin was loaded from (`ms0:`, or `ef0:` on PSP Go) |
 | `release` | None: the logging code is not even compiled in |
 
-To build with the plain ITU-R BS.775 Q14 linear stereo downmixer instead of
-HRIR headphone virtual surround, add `-DXMBFLAC_VIRTUAL_SURROUND=0` to
-`CPPFLAGS` in `Makefile` (or change the `#define XMBFLAC_VIRTUAL_SURROUND`
-default in `src/flac_decoder.c`).
-
 ## Installing
 
 1. Extract the zip at the root of the Memory Stick, which puts the plugin in
@@ -153,9 +145,8 @@ default in `src/flac_decoder.c`).
 | `src/io_hooks.c` | The iofilemgr hooks |
 | `src/vfile.c` | Virtual WAV files (open files, read, seek) |
 | `src/flac_decoder.c` | Decodes FLAC to the WAV's 16-bit PCM, converting Hi-Res and multi-channel files (wraps dr_flac) |
-| `src/hrir.c`, `src/hrir_data.h` | 4-phase aligned 80-tap SADIE II D1 HRIR Mid/Side convolver (`lv.q` / `vdot.q` VFPU kernel + C fallback) |
-| `src/vfpu_worker.c` | Dedicated `PSP_THREAD_ATTR_VFPU` kernel worker thread for XMB-safe VFPU execution |
-| `tools/gen_hrir.py` | Generates `src/hrir_data.h` from OpenAL Soft `Default HRTF.mhr` using Hann-windowed sinc shifting |
+| `src/hrir.c`, `src/hrir_data.h` | Virtual surround for multi-channel files, and its filters (generated) |
+| `src/vfpu_worker.c` | Runs the VFPU code in its own thread |
 | `src/drflac_config.h`, `src/drflac_impl.c` | dr_flac configuration and build |
 | `src/cpu_clock.c` | Keeps the CPU fast enough while a FLAC track plays |
 | `src/kstack.c` | Runs deep code on an extended kernel stack |
@@ -168,22 +159,22 @@ default in `src/flac_decoder.c`).
 | `src/flac_names.c` | The set of FLAC names the codec label patches look up |
 | `src/rco_icon.c`, `src/flac_icon_data.c` | The FLAC icon, served inside the XMB's resource file |
 | `tools/flac_icon.py`, `tools/rlz.py` | Draw and compress the FLAC icon (Python 3 and Pillow) |
+| `tools/gen_hrir.py` | Generates the virtual surround's filters (Python 3) |
 | `src/xmb_tramp.c`, `src/mips.h` | Trampoline code for the patches, and a small MIPS encoder |
 | `src/cover.c`, `src/jpeg.c` | The cover slot: JPEG checks and layout |
 | `src/log.c` | Debug logger |
 | `src/sysctrl.h`, `src/sysctrl_imports.S` | The ARK-4 functions used |
 | `tests/` | Host tests for the code that does not call the PSP firmware, with a small MIPS interpreter for the trampolines; the decoder tests need `ffmpeg` |
 | `third_party/dr_flac/` | dr_flac 0.13.5, public domain or MIT-0 |
+| `third_party/sadie_ii/` | Origin and license of the virtual surround's data, Apache 2.0 |
 
-## License & Credits
+## License
 
 XMBflac is free software, released under the GNU General Public License,
 version 3 or (at your option) any later version. See [LICENSE](LICENSE).
 
-- FLAC decoding: [dr_flac](third_party/dr_flac) 0.13.5 (public domain / MIT-0).
-- HRIR coefficients in `src/hrir_data.h`: generated with `tools/gen_hrir.py`
-  from [OpenAL Soft](https://github.com/kcat/openal-soft)'s `Default HRTF.mhr`
-  (LGPL-2.0-or-later), which is based on the **SADIE II** dataset (subject D1)
-  developed by Cal Armstrong, Lewis Thresh, and Gavin Kearney at The Audio Lab,
-  Department of Electronic Engineering, University of York, UK
-  (<https://www.york.ac.uk/sadie-project/database.html>).
+The virtual surround's filters come from the
+[SADIE II database](https://www.york.ac.uk/sadie-project/database.html)
+(University of York), through
+[OpenAL Soft](https://github.com/kcat/openal-soft), under the Apache License
+2.0. See [third_party/sadie_ii](third_party/sadie_ii/README.md).
