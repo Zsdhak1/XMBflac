@@ -4,9 +4,13 @@
  * Pure code, no system calls.
  *
  * The XMB plays 16-bit PCM WAV with 1 or 2 channels at the rates in
- * wav_rate_supported(). FLAC files with 1..8 channels and any sample rate
- * up to 655350 Hz are supported by downmixing and resampling on the fly;
- * supported 1/2-channel files pass straight through without resampling.
+ * wav_rate_supported(). FLAC files map onto that as follows; any other is
+ * left alone (not listed), as the XMB or the CPU could not play it:
+ *
+ *   mono or stereo at those rates            as they are
+ *   mono or stereo at 88.2 or 176.4 kHz      44.1 kHz
+ *   mono or stereo at 96 or 192 kHz          48 kHz
+ *   3..8 channels at those rates             stereo
  *
  * The layout is the same for every file, whatever its tags or cover:
  *
@@ -53,11 +57,10 @@ typedef enum {
 
 bool wav_rate_supported(uint32_t rate);
 
-/* Maps an input FLAC sample rate / channel count / frame count to the
- * virtual WAV output format. Rate or channel helpers return 0 if invalid. */
-uint32_t wav_output_rate(uint32_t in_rate);
-uint16_t wav_output_channels(uint8_t in_channels);
-uint64_t wav_output_frames(uint64_t in_frames, uint32_t in_rate, uint32_t out_rate);
+/* The rate and channels a FLAC file is played with; 0 if not supported. The
+ * output rate always divides the file's. */
+uint32_t wav_output_rate(uint32_t rate, unsigned channels);
+uint16_t wav_output_channels(unsigned channels);
 
 /* How the tags are written (see wav_write_header). */
 typedef enum {

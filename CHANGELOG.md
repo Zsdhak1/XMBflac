@@ -13,12 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other languages now show correctly in the XMB instead of as `?`. The XMB
   could already decode UTF-8, but read the tags of WAV files, which is how
   it sees FLAC files, in the system's encoding (thanks @Zsdhak1).
-- Playback support for FLAC files up to 655350 Hz and 1–8 channels (11-tap
-  half-band anti-aliased FIR for even decimation ratios, Q15 linear
-  resampling for non-integer ratios, sequential CRC-16 bypass with full CRC
-  on seeks, and a CPU floor of 222 or 333 MHz for these files), keeping
-  native-rate 1/2-channel files on zero-overhead passthrough
-  (thanks @Zsdhak1).
+- FLAC files at 88.2, 96, 176.4 and 192 kHz, and with 3 to 8 channels up to
+  48 kHz, are now listed and played, converted on the fly to 44.1 or 48 kHz
+  stereo (thanks @Zsdhak1).
 - VFPU-accelerated 80-tap HRIR headphone virtual surround for 3–8 channel
   FLACs using horizontal-plane SADIE II D1 responses from OpenAL Soft on a
   dedicated `PSP_THREAD_ATTR_VFPU` kernel worker thread (with portable C

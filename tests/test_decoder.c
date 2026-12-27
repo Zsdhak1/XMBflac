@@ -47,9 +47,10 @@ static const Case k_converted_cases[] = {
     { "hires96_24",     96000,  2, 24, 96000 * 4 + 17,  5 },
     { "hires192_24",    192000, 2, 24, 192000 * 3 + 11, 5 },
     { "surround51_48",  48000,  6, 16, 48000 * 4 + 9,   5 },
-    { "surround51_96",  96000,  6, 24, 96000 * 3 + 23,  5 },
+    { "hires88_mono",   88200,  1, 24, 88200 * 3 + 23,  5 },
+    { "hires176_24",    176400, 2, 24, 176400 * 3 + 5,  5 },
+    { "quad_44",        44100,  4, 24, 44100 * 3 + 1,   5 },
     { "surround71_48",  48000,  8, 16, 48000 * 3 + 13,  5 },
-    { "rate64k_16",     64000,  2, 16, 64000 * 3 + 7,   5 },
 };
 
 /* ----------------------------------------------------------- test signal */
@@ -385,8 +386,8 @@ static void run_converted_case(const Case *c, const char *dir)
     WavLayout l;
     CHECK_EQ(flac_read_streaminfo(memory_read, &flac, &info), FLAC_OK);
     CHECK_EQ(wav_layout_for(&info, &l), WAV_OK);
-    CHECK_EQ(l.sample_rate, wav_output_rate(c->rate));
-    CHECK_EQ(l.channels, wav_output_channels((uint8_t)c->channels));
+    CHECK_EQ(l.sample_rate, wav_output_rate(c->rate, c->channels));
+    CHECK_EQ(l.channels, wav_output_channels(c->channels));
 
     /* Decode entire converted stream sequentially as reference. */
     Buffer ref = { malloc(l.data_size), l.data_size, 0 };

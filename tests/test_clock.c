@@ -182,8 +182,8 @@ static void any_order(void)
     }
 }
 
-/* With the screen on, only a floor above the XMB's 222 MHz changes the clock:
- * it takes long. */
+/* With the screen on, only the highest floor changes the clock: it takes
+ * long. */
 static void screen_on(void)
 {
     g_at = LENGTH;
@@ -192,6 +192,7 @@ static void screen_on(void)
     for (int i = 0; i < 10; i++) {
         cpu_clock_hold(CPU_CLOCK_LOW_MHZ);
         cpu_clock_hold(CPU_CLOCK_MID_MHZ);
+        cpu_clock_hold(CPU_CLOCK_XMB_MHZ);
         cpu_clock_release();
     }
     CHECK_EQ(g_changes, 0);
@@ -228,10 +229,10 @@ static void floors(void)
     CHECK_EQ(cpu_clock_floor_for(48000, 2), CPU_CLOCK_LOW_MHZ);
     CHECK_EQ(cpu_clock_floor_for(88200, 2), CPU_CLOCK_MID_MHZ);
     CHECK_EQ(cpu_clock_floor_for(96000, 2), CPU_CLOCK_MID_MHZ);
-    CHECK_EQ(cpu_clock_floor_for(48000, 4), CPU_CLOCK_MID_MHZ);
-    CHECK_EQ(cpu_clock_floor_for(192000, 2), CPU_CLOCK_HIGH_MHZ);
-    CHECK_EQ(cpu_clock_floor_for(48000, 6), CPU_CLOCK_HIGH_MHZ);
-    CHECK_EQ(cpu_clock_floor_for(655350, 8), CPU_CLOCK_HIGH_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(176400, 2), CPU_CLOCK_HIGH_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(192000, 1), CPU_CLOCK_HIGH_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(44100, 3), CPU_CLOCK_HIGH_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(48000, 8), CPU_CLOCK_HIGH_MHZ);
 }
 
 void test_clock(void)

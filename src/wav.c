@@ -25,44 +25,34 @@ bool wav_rate_supported(uint32_t rate)
     }
 }
 
-uint32_t wav_output_rate(uint32_t rate)
+uint32_t wav_output_rate(uint32_t rate, unsigned channels)
 {
-    if (rate == 0 || rate > 655350u)
-        return 0;
     if (wav_rate_supported(rate))
         return rate;
-    if (rate % 44100u == 0)
-        return 44100u;
-    if (rate % 48000u == 0)
-        return 48000u;
-    if (rate > 44100u && (rate % 11025u) == 0)
-        return 44100u;
-    return 48000u;
+    if (channels > 2)                   /* more than the CPU can decode */
+        return 0;
+    switch (rate) {
+    case 88200:
+    case 176400:
+        return 44100;
+    case 96000:
+    case 192000:
+        return 48000;
+    default:
+        return 0;
+    }
 }
 
-uint16_t wav_output_channels(uint8_t channels)
+uint16_t wav_output_channels(unsigned channels)
 {
     if (channels < 1 || channels > 8)
         return 0;
     return channels == 1 ? 1 : 2;
 }
 
-uint64_t wav_output_frames(uint64_t in_frames, uint32_t in_rate, uint32_t out_rate)
-{
-    if (in_rate == 0 || out_rate == 0)
-        return 0;
-    if (in_rate == out_rate)
-        return in_frames;
-    if (in_rate > out_rate && (in_rate % out_rate) == 0)
-        return in_frames / (in_rate / out_rate);
-    uint64_t q = in_frames / in_rate;
-    uint64_t r = in_frames % in_rate;
-    return q * out_rate + (r * out_rate) / in_rate;
-}
-
 WavStatus wav_layout_for(const FlacStreamInfo *flac, WavLayout *layout)
 {
-    uint32_t out_rate = wav_output_rate(flac->sample_rate);
+    uint32_t out_rate = wav_output_rate(flac->sample_rate, flac->channels);
     if (out_rate == 0)
         return WAV_ERR_RATE;
     uint16_t out_ch = wav_output_channels(flac->channels);
@@ -71,7 +61,7 @@ WavStatus wav_layout_for(const FlacStreamInfo *flac, WavLayout *layout)
     if (flac->total_samples == 0)
         return WAV_ERR_LENGTH;
 
-    uint64_t out_frames = wav_output_frames(flac->total_samples, flac->sample_rate, out_rate);
+    uint64_t out_frames = flac->total_samples / (flac->sample_rate / out_rate);
     if (out_frames == 0)
         return WAV_ERR_LENGTH;
 

@@ -44,12 +44,9 @@ static int (*g_set_clocks)(int pll, int cpu, int bus);  /* the original */
 
 int cpu_clock_floor_for(uint32_t sample_rate, uint8_t channels)
 {
-    uint64_t samples = (uint64_t)sample_rate * channels;
-    if (samples <= 100000)
-        return CPU_CLOCK_LOW_MHZ;
-    if (samples <= 220000)
-        return CPU_CLOCK_MID_MHZ;
-    return CPU_CLOCK_HIGH_MHZ;
+    if (channels > 2 || sample_rate > 96000)
+        return CPU_CLOCK_HIGH_MHZ;
+    return sample_rate > 48000 ? CPU_CLOCK_MID_MHZ : CPU_CLOCK_LOW_MHZ;
 }
 
 static bool below_floor(Clocks c, int floor)

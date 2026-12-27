@@ -87,26 +87,21 @@ Rules:
 - FLAC files are only listed as WAV in the folders the XMB plays music
   from, `MUSIC` and `PSP/MUSIC`, and their subfolders: other folders, and
   other plugins browsing them, see the files as they are.
-- Standard 1/2-channel files at native XMB rates (11.025, 22.05, 32, 44.1,
-  48 kHz) use `MODE_PASSTHROUGH` with zero extra allocation or resampling.
-- Higher sample rates (up to 655350 Hz) are converted on the fly to 44.1 kHz
-  (multiples of 44.1 kHz) or 48 kHz (everything else): even integer ratios
-  (e.g. 96/192 → 48 kHz) use an 11-tap half-band anti-aliased FIR (64.0 dB
-  attenuation at 40 kHz / 96 kHz), odd integer ratios use box averaging, and
-  non-integer ratios (e.g. 64 → 48 kHz) use division-free Q15 linear
-  interpolation.
+- Only FLAC files the PSP can play are shown: mono or stereo at 11.025,
+  22.05, 32, 44.1, 48, 88.2, 96, 176.4 or 192 kHz, and 3 to 8 channels up to
+  48 kHz. The others stay hidden.
+- Files above 48 kHz are converted on the fly to 44.1 or 48 kHz, the most the
+  XMB plays, by averaging and a half-band FIR filter.
 - Multi-channel files (3..8 channels) are rendered to stereo at the output
   sample rate with 80-tap horizontal-plane HRIR convolution from OpenAL Soft's
   `Default HRTF.mhr` (SADIE II subject D1), using symmetric Mid/Side
   decomposition and 4-phase 16-byte-aligned kernels accelerated on the PSP
   VFPU (`lv.q` / `vdot.q`) inside a dedicated `PSP_THREAD_ATTR_VFPU` kernel
   worker thread (with a portable C fallback).
-- Sequential reads bypass dr_flac's CRC-16 check to save CPU; seeks re-enable
-  full CRC-8 + CRC-16 validation so binary search cannot lock onto false frame
-  headers.
-- `src/cpu_clock.c` hooks the XMB's own clock requests and raises them while
-  decoding to at least 95 MHz (≤48 kHz mono/stereo), 222 MHz (88.2/96 kHz
-  stereo or 44.1/48 kHz 3–4 ch) or 333 MHz (≥176.4 kHz or 5.1/7.1 surround).
+- With the screen off, the XMB lowers the CPU to 37 MHz. While a track plays,
+  `src/cpu_clock.c` hooks those requests and keeps it at 95 MHz (up to 48 kHz),
+  166 MHz (88.2 and 96 kHz) or 333 MHz (176.4 and 192 kHz, or more than two
+  channels). These last ones need 333 MHz with the screen on too.
 - Calls that do not concern a FLAC file go straight to the original
   functions.
 
@@ -157,12 +152,12 @@ default in `src/flac_decoder.c`).
 | `src/main.c` | Module entry points |
 | `src/io_hooks.c` | The iofilemgr hooks |
 | `src/vfile.c` | Virtual WAV files (open files, read, seek) |
-| `src/flac_decoder.c` | Decodes FLAC to 16-bit PCM with Hi-Res FIR decimation/resampling and CRC-16 sequential bypass (wraps dr_flac) |
+| `src/flac_decoder.c` | Decodes FLAC to the WAV's 16-bit PCM, converting Hi-Res and multi-channel files (wraps dr_flac) |
 | `src/hrir.c`, `src/hrir_data.h` | 4-phase aligned 80-tap SADIE II D1 HRIR Mid/Side convolver (`lv.q` / `vdot.q` VFPU kernel + C fallback) |
 | `src/vfpu_worker.c` | Dedicated `PSP_THREAD_ATTR_VFPU` kernel worker thread for XMB-safe VFPU execution |
 | `tools/gen_hrir.py` | Generates `src/hrir_data.h` from OpenAL Soft `Default HRTF.mhr` using Hann-windowed sinc shifting |
 | `src/drflac_config.h`, `src/drflac_impl.c` | dr_flac configuration and build |
-| `src/cpu_clock.c` | Keeps the CPU fast enough while a FLAC track plays (95/222/333 MHz floors) |
+| `src/cpu_clock.c` | Keeps the CPU fast enough while a FLAC track plays |
 | `src/kstack.c` | Runs deep code on an extended kernel stack |
 | `src/mem.c` | Memory allocation for the decoder |
 | `src/flac_meta.c` | Reads the FLAC STREAMINFO block and tags |
