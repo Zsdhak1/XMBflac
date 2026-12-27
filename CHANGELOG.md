@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- UTF-8 tags: titles, artists, albums and genres in Chinese, Japanese and
+  other languages now show correctly in the XMB instead of as `?`. The XMB
+  could already decode UTF-8, but read the tags of WAV files, which is how
+  it sees FLAC files, in the system's encoding (thanks @Zsdhak1).
+
 ### Changed
 
 - A FLAC track's Information shows the bits per sample and channels of the
