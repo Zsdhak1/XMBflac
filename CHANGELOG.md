@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- UTF-8 tags: titles, artists, albums and genres in Chinese, Japanese and
+  other languages now show correctly in the XMB instead of as `?`. The XMB
+  could already decode UTF-8, but read the tags of WAV files, which is how
+  it sees FLAC files, in the system's encoding (thanks @Zsdhak1).
 - Playback support for FLAC files up to 655350 Hz and 1–8 channels (11-tap
   half-band anti-aliased FIR for even decimation ratios, Q15 linear
   resampling for non-integer ratios, sequential CRC-16 bypass with full CRC
@@ -38,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plugins, such as game category plugins, keep several folders open: only
   the music folders (`MUSIC` and `PSP/MUSIC`) are tracked now, and other
   folders see FLAC files as they are (#5, reported by @NBA2K1).
+- The PSP no longer freezes now and then when a screen opens, such as when
+  starting to play a track, while the XMB loads a large progressive JPEG
+  cover: the cover could leave the XMB without memory.
 
 ## [1.0.1] - 2026-12-02
 

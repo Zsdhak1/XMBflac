@@ -180,19 +180,76 @@ static uint32_t to_latin1(const char *utf8, uint8_t *out, uint32_t max)
     return n;
 }
 
+static bool is_cont(uint8_t b)
+{
+    return (b & 0xC0) == 0x80;
+}
+
+/* Copies valid UTF-8 (RFC 3629), replacing invalid bytes with '?',
+ * NUL-terminated, at most `max` bytes with the NUL, cutting only on a
+ * whole character boundary. Returns the length with the NUL. */
+static uint32_t copy_utf8(const char *utf8, uint8_t *out, uint32_t max)
+{
+    const uint8_t *s = (const uint8_t *)utf8;
+    uint32_t n = 0;
+
+    while (*s) {
+        uint8_t b0 = s[0];
+        uint32_t len = 1;
+        bool valid = false;
+
+        if (b0 < 0x80) {
+            len = 1;
+            valid = true;
+        } else if (b0 >= 0xC2 && b0 <= 0xDF && is_cont(s[1])) {
+            len = 2;
+            valid = true;
+        } else if (b0 >= 0xE0 && b0 <= 0xEF && is_cont(s[1]) && is_cont(s[2]) &&
+                   !(b0 == 0xE0 && s[1] < 0xA0) &&
+                   !(b0 == 0xED && s[1] >= 0xA0)) {
+            len = 3;
+            valid = true;
+        } else if (b0 >= 0xF0 && b0 <= 0xF4 && is_cont(s[1]) && is_cont(s[2]) &&
+                   is_cont(s[3]) &&
+                   !(b0 == 0xF0 && s[1] < 0x90) &&
+                   !(b0 == 0xF4 && s[1] >= 0x90)) {
+            len = 4;
+            valid = true;
+        }
+
+        if (valid) {
+            if (n + len + 1 > max)
+                break;
+            memcpy(out + n, s, len);
+            n += len;
+            s += len;
+        } else {
+            if (n + 2 > max)
+                break;
+            out[n++] = '?';
+            s += 1;
+        }
+    }
+    out[n++] = '\0';
+    return n;
+}
+
 static bool is_digit(char c)
 {
     return c >= '0' && c <= '9';
 }
 
-/* Latin-1 output is never longer than its UTF-8 input, and ASCII
- * fallbacks never longer than the character they replace. */
+/* Neither encoding is ever longer than the UTF-8 input: invalid bytes
+ * become a single '?', and ASCII fallbacks are never longer than the
+ * character they replace. */
 #define INFO_TEXT_MAX (FLAC_TAG_MAX + 1)
 
 /* One INFO subchunk: id, size, NUL-terminated text, padded to even. */
-static uint8_t *put_info(uint8_t *p, const char id[4], const char *utf8)
+static uint8_t *put_info(uint8_t *p, const char id[4], const char *utf8, WavTextEncoding enc)
 {
-    uint32_t len = to_latin1(utf8, p + RIFF_CHUNK_HEADER, INFO_TEXT_MAX);
+    uint8_t *text = p + RIFF_CHUNK_HEADER;
+    uint32_t len = enc == WAV_TEXT_UTF8 ? copy_utf8(utf8, text, INFO_TEXT_MAX)
+                                        : to_latin1(utf8, text, INFO_TEXT_MAX);
     put_tag(p, id);
     put_le32(p + 4, len);
     if (len & 1)
@@ -201,7 +258,7 @@ static uint8_t *put_info(uint8_t *p, const char id[4], const char *utf8)
 }
 
 /* The LIST/INFO chunk at `p`; returns its end (p itself if no tags). */
-static uint8_t *put_list(uint8_t *p, const FlacTags *tags)
+static uint8_t *put_list(uint8_t *p, const FlacTags *tags, WavTextEncoding enc)
 {
     static const char k_ids[FLAC_TAG_COUNT][5] = {
         [FLAC_TAG_TITLE] = "INAM", [FLAC_TAG_ARTIST] = "IART", [FLAC_TAG_ALBUM] = "IPRD",
@@ -220,7 +277,7 @@ static uint8_t *put_list(uint8_t *p, const FlacTags *tags)
             year[4] = '\0';
             v = year;
         }
-        q = put_info(q, k_ids[t], v);
+        q = put_info(q, k_ids[t], v, enc);
     }
     if (q == p + RIFF_CHUNK_HEADER + 4)
         return p;                       /* no tags: no LIST chunk */
@@ -236,7 +293,7 @@ _Static_assert(12 + 24 + 12 + FLAC_TAG_COUNT * (RIFF_CHUNK_HEADER + INFO_TEXT_MA
                RIFF_CHUNK_HEADER <= WAV_HEADER_SIZE,
                "WAV_HEADER_SIZE too small for the tags");
 
-void wav_write_header(const WavLayout *layout, const FlacTags *tags,
+void wav_write_header(const WavLayout *layout, const FlacTags *tags, WavTextEncoding enc,
                       uint8_t out[WAV_HEADER_SIZE])
 {
     uint32_t block_align = layout->channels * (WAV_BITS_PER_SAMPLE / 8);
@@ -255,7 +312,7 @@ void wav_write_header(const WavLayout *layout, const FlacTags *tags,
     p = put_le16(p, block_align);
     p = put_le16(p, WAV_BITS_PER_SAMPLE);
 
-    p = put_list(p, tags);
+    p = put_list(p, tags, enc);
 
     /* JUNK runs from here over the cover slot, up to the "data" header. */
     uint32_t junk_data = (uint32_t)(p - out) + RIFF_CHUNK_HEADER;
