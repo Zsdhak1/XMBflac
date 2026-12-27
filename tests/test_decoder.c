@@ -208,6 +208,31 @@ static Buffer with_broken_seek_table(const Buffer *in, uint32_t rate);
 static int read_matches(FlacDecoder *d, const Buffer *pcm, uint32_t offset, uint32_t len,
                         unsigned misalign);
 
+/* A constant must come out as it is: rounding must not depend on the sign. */
+static void check_constant(const char *dir, uint32_t rate)
+{
+    printf("constant: %u Hz\n", (unsigned)rate);
+    char path[512], cmd[1024];
+    snprintf(path, sizeof(path), "%s/constant.flac", dir);
+    snprintf(cmd, sizeof(cmd),
+             "ffmpeg -v error -y -f lavfi -i \"aevalsrc=-100/32768|-101/32768:s=%u:d=1\" "
+             "-c:a flac -sample_fmt s16 '%s'", (unsigned)rate, path);
+    CHECK(system(cmd) == 0);
+    Buffer b = load(path);
+    FlacDecoder *d = b.size ? flac_decoder_open(memory_read, &b, b.size) : NULL;
+    CHECK(d != NULL);
+    if (d) {
+        int16_t pcm[2000];
+        flac_decoder_read_pcm(d, 40000, pcm, sizeof(pcm));  /* away from the start */
+        int wrong = 0;
+        for (int i = 0; i < 2000; i += 2)
+            wrong += pcm[i] != -100 || pcm[i + 1] != -101;
+        CHECK_EQ(wrong, 0);
+        flac_decoder_close(d);
+    }
+    free(b.data);
+}
+
 /* Checks a read after a virtual-surround seek: ignores the first `settle_frames`
  * (~21 ms) where the cleared delay line/LP states settle, then asserts tight
  * sample agreement and exact zero past EOF. */
@@ -657,6 +682,8 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof(k_converted_cases) / sizeof(k_converted_cases[0]); i++)
         run_converted_case(&k_converted_cases[i], argv[1]);
     check_antialias(argv[1]);
+    check_constant(argv[1], 96000);
+    check_constant(argv[1], 192000);
     check_virtual_surround(argv[1]);
     check_cover(argv[1]);
 

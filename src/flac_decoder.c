@@ -205,8 +205,8 @@ static uint32_t read_input_stereo(FlacDecoder *d, int16_t *dst, uint32_t frames)
     return done;
 }
 
-/* Reads `count` frames at twice the output rate, each one the average of `p`
- * input frames (1 or 2). */
+/* Reads `count` frames at twice the output rate: the input's own (`p` = 1), or
+ * the average of each two input frames (`p` = 2). */
 static uint32_t read_2x_frames(FlacDecoder *d, int16_t *dst, uint32_t count, uint32_t p)
 {
     if (p == 1)
@@ -217,20 +217,16 @@ static uint32_t read_2x_frames(FlacDecoder *d, int16_t *dst, uint32_t count, uin
     uint32_t done = 0;
 
     while (done < count) {
-        uint32_t batch = count - done;
-        if (batch > DECIM_CHUNK / p)
-            batch = DECIM_CHUNK / p;
-        uint32_t full = read_input_stereo(d, tmp, batch * p) / p;
-        for (uint32_t i = 0; i < full; i++) {
-            for (unsigned c = 0; c < ch; c++) {
-                int32_t sum = 0;
-                for (uint32_t j = 0; j < p; j++)
-                    sum += tmp[(i * p + j) * ch + c];
-                dst[(done + i) * ch + c] = (int16_t)((sum + (int32_t)(p >> 1)) / (int32_t)p);
-            }
-        }
-        done += full;
-        if (full < batch)
+        uint32_t pairs = count - done;
+        if (pairs > DECIM_CHUNK / 2)
+            pairs = DECIM_CHUNK / 2;
+        uint32_t got = read_input_stereo(d, tmp, pairs * 2) / 2;
+        const int16_t *in = tmp;
+        for (uint32_t i = 0; i < got; i++, in += 2 * ch)
+            for (unsigned c = 0; c < ch; c++)
+                *dst++ = (int16_t)((in[c] + in[ch + c] + 1) >> 1);
+        done += got;
+        if (got < pairs)
             break;
     }
     return done;
