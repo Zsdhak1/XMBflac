@@ -95,8 +95,6 @@ struct FlacDecoder {
     uint64_t cache_idx;             /* input frame index of cache_pair[0] */
     int16_t cache_pair[2 * MAX_IN_CH]; /* adjacent input frames (raw for mc, stereo else) */
     bool cache_valid;
-    FlacStepFn step_fn;
-    void *step_arg;
     FlacDecoderStats stats;
     uint8_t window[WINDOW_SIZE];
     int16_t bounce[BOUNCE_FRAMES * 2];
@@ -484,9 +482,6 @@ static uint32_t decode_decimate_even_mc(FlacDecoder *d, uint64_t frame, int16_t 
 
     uint32_t done = 0;
     while (done < frames) {
-        if (done > 0 && d->step_fn)
-            d->step_fn(d->step_arg);
-
         uint32_t chunk = frames - done;
         if (chunk > DECIM_MC_CHUNK)
             chunk = DECIM_MC_CHUNK;
@@ -552,9 +547,6 @@ static uint32_t decode_decimate_even(FlacDecoder *d, uint64_t frame, int16_t *ou
     uint32_t done = 0;
 
     while (done < frames) {
-        if (done > 0 && d->step_fn)
-            d->step_fn(d->step_arg);
-
         uint32_t chunk = frames - done;
         if (chunk > DECIM_CHUNK)
             chunk = DECIM_CHUNK;
@@ -617,8 +609,6 @@ static uint32_t decode_decimate_odd(FlacDecoder *d, uint64_t frame, int16_t *out
         uint32_t done = 0;
 
         while (done < frames && max_batch > 0) {
-            if (done > 0 && d->step_fn)
-                d->step_fn(d->step_arg);
             uint32_t batch = frames - done;
             if (batch > max_batch)
                 batch = max_batch;
@@ -653,9 +643,6 @@ static uint32_t decode_decimate_odd(FlacDecoder *d, uint64_t frame, int16_t *out
     uint32_t done = 0;
 
     while (done < frames) {
-        if (done > 0 && d->step_fn)
-            d->step_fn(d->step_arg);
-
         uint32_t batch = max_batch ? frames - done : 1;
         if (max_batch && batch > max_batch)
             batch = max_batch;
@@ -772,8 +759,6 @@ static uint32_t decode_resample(FlacDecoder *d, uint64_t frame, int16_t *out,
         uint32_t done = 0;
 
         while (done < frames) {
-            if (done > 0 && d->step_fn)
-                d->step_fn(d->step_arg);
             uint32_t batch = frames - done;
             if (batch > DECIM_MC_CHUNK)
                 batch = DECIM_MC_CHUNK;
@@ -815,9 +800,6 @@ static uint32_t decode_resample(FlacDecoder *d, uint64_t frame, int16_t *out,
     uint32_t done = 0;
 
     for (uint32_t k = 0; k < frames; k++) {
-        if (k > 0 && (k & 255u) == 0 && d->step_fn)
-            d->step_fn(d->step_arg);
-
         if (!load_resamp_pair(d, idx, ch, skip_buf))
             break;
 
@@ -930,17 +912,9 @@ void flac_decoder_close(FlacDecoder *d)
     mem_free(d);
 }
 
-void flac_decoder_set_step_hook(FlacDecoder *d, FlacStepFn fn, void *arg)
-{
-    d->step_fn = fn;
-    d->step_arg = arg;
-}
-
 /* Decodes up to `frames` output frames starting at `frame`. Returns how many. */
 static uint32_t decode(FlacDecoder *d, uint64_t frame, int16_t *out, uint32_t frames)
 {
-    if (d->step_fn)
-        d->step_fn(d->step_arg);
     if (frame >= d->out_total_frames)
         return 0;
     uint64_t left = d->out_total_frames - frame;
@@ -986,8 +960,6 @@ void flac_decoder_read_pcm(FlacDecoder *d, uint32_t offset, void *dst, uint32_t 
         if (skip == 0 && len >= ba && ((uintptr_t)out & 1) == 0) {
             /* Whole frames straight into the caller's buffer. */
             frames = len / ba;
-            if (frames > FLAC_DECODER_STEP_FRAMES)
-                frames = FLAC_DECODER_STEP_FRAMES;
             got = decode(d, frame, (int16_t *)out, frames);
             n = frames * ba;
             memset(out + got * ba, 0, n - got * ba);

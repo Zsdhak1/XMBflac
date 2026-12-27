@@ -63,7 +63,7 @@ typedef struct {
     FlacDecoder *decoder;           /* NULL until the first audio read */
     bool decoder_failed;
     u32 next_offset;                /* PCM offset where the last read ended */
-    int clock_floor_mhz;            /* dynamic CPU tier for this track */
+    int clock_floor_mhz;            /* the CPU clock it needs */
     u32 reads, read_us, max_read_us;
 } VFile;
 
@@ -261,11 +261,18 @@ typedef struct {
     u32 len;
 } PcmJob;
 
-/* Decoder step hook: on the extended stack, k1 = 0, lock held. */
-static void clock_step(void *arg)
+/* The clock floor is the highest among the files being decoded. k1 = 0, lock
+ * held. */
+static void update_clock_floor(void)
 {
-    const VFile *v = arg;
-    cpu_clock_hold(v->clock_floor_mhz);
+    int mhz = 0;
+    for (int i = 0; i < VFILE_MAX; i++)
+        if (g_files[i].decoder && g_files[i].clock_floor_mhz > mhz)
+            mhz = g_files[i].clock_floor_mhz;
+    if (mhz > 0)
+        cpu_clock_hold(mhz);
+    else
+        cpu_clock_release();            /* playback is over */
 }
 
 /* On the extended stack, k1 = 0, lock held. */
@@ -279,9 +286,7 @@ static int pcm_job(void *arg)
         if (size > 0 && size <= 0xFFFFFFFFLL)
             v->decoder = flac_decoder_open(read_at, &v->reader, (u32)size);
         if (v->decoder) {
-            /* Checked before every decoding step: the screen may turn
-             * off, and the clock drop, in the middle of a read. */
-            flac_decoder_set_step_hook(v->decoder, clock_step, v);
+            update_clock_floor();       /* until the decoder closes */
         } else {
             v->decoder_failed = true;
             LOG_E("cannot open decoder for fd %08X, playing silence", (unsigned)v->fd);
@@ -465,12 +470,9 @@ int vfile_close(SceUID fd)
         read_us = v->read_us;
         max_read_us = v->max_read_us;
         v->decoder = NULL;
-        bool decoding = false;
-        for (int i = 0; i < VFILE_MAX; i++)
-            decoding |= g_files[i].decoder != NULL;
-        if (decoder && !decoding) {     /* the last one: playback is over */
+        if (decoder) {
             u32 k1 = k1_enter_kernel();
-            cpu_clock_release();
+            update_clock_floor();
             k1_restore(k1);
         }
         read_ahead_release(v);

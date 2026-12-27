@@ -104,9 +104,9 @@ Rules:
 - Sequential reads bypass dr_flac's CRC-16 check to save CPU; seeks re-enable
   full CRC-8 + CRC-16 validation so binary search cannot lock onto false frame
   headers.
-- `src/cpu_clock.c` applies a 3-tier dynamic CPU clock floor while decoding:
-  133 MHz (≤48 kHz mono/stereo), 222 MHz (88.2/96 kHz stereo or 44.1/48 kHz
-  3–4 ch), and 333 MHz (≥176.4 kHz or 5.1/7.1 surround).
+- `src/cpu_clock.c` hooks the XMB's own clock requests and raises them while
+  decoding to at least 95 MHz (≤48 kHz mono/stereo), 222 MHz (88.2/96 kHz
+  stereo or 44.1/48 kHz 3–4 ch) or 333 MHz (≥176.4 kHz or 5.1/7.1 surround).
 - Calls that do not concern a FLAC file go straight to the original
   functions.
 
@@ -157,12 +157,12 @@ default in `src/flac_decoder.c`).
 | `src/main.c` | Module entry points |
 | `src/io_hooks.c` | The iofilemgr hooks |
 | `src/vfile.c` | Virtual WAV files (open files, read, seek) |
-| `src/cpu_clock.c` | 3-tier dynamic CPU clock floor (133/222/333 MHz) |
 | `src/flac_decoder.c` | Decodes FLAC to 16-bit PCM with Hi-Res FIR decimation/resampling and CRC-16 sequential bypass (wraps dr_flac) |
 | `src/hrir.c`, `src/hrir_data.h` | 4-phase aligned 80-tap SADIE II D1 HRIR Mid/Side convolver (`lv.q` / `vdot.q` VFPU kernel + C fallback) |
 | `src/vfpu_worker.c` | Dedicated `PSP_THREAD_ATTR_VFPU` kernel worker thread for XMB-safe VFPU execution |
 | `tools/gen_hrir.py` | Generates `src/hrir_data.h` from OpenAL Soft `Default HRTF.mhr` using Hann-windowed sinc shifting |
 | `src/drflac_config.h`, `src/drflac_impl.c` | dr_flac configuration and build |
+| `src/cpu_clock.c` | Keeps the CPU fast enough while a FLAC track plays (95/222/333 MHz floors) |
 | `src/kstack.c` | Runs deep code on an extended kernel stack |
 | `src/mem.c` | Memory allocation for the decoder |
 | `src/flac_meta.c` | Reads the FLAC STREAMINFO block and tags |

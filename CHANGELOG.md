@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Playback support for FLAC files up to 655350 Hz and 1–8 channels (11-tap
   half-band anti-aliased FIR for even decimation ratios, Q15 linear
   resampling for non-integer ratios, sequential CRC-16 bypass with full CRC
-  on seeks, and a 3-tier 133/222/333 MHz dynamic CPU floor), keeping
+  on seeks, and a CPU floor of 222 or 333 MHz for these files), keeping
   native-rate 1/2-channel files on zero-overhead passthrough
   (thanks @Zsdhak1).
 - VFPU-accelerated 80-tap HRIR headphone virtual surround for 3–8 channel
@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- With the screen off, the CPU is kept at 95 MHz instead of 133 MHz while a
+  FLAC track of up to 48 kHz stereo plays (#7, suggested by @NBA2K1).
 - A FLAC track's Information shows the bits per sample and channels of the
   file itself (for example "FLAC 24 bits 2 ch.") instead of always 16 bits.
   Playback is still 16-bit, as the PSP's audio output is.
@@ -38,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The XMB no longer stays very slow after stopping a FLAC track just as the
+  screen turns on. The plugin now adjusts the XMB's own clock requests,
+  instead of changing the clock and putting it back.
 - FLAC files no longer risk disappearing from the music list when other
   plugins, such as game category plugins, keep several folders open: only
   the music folders (`MUSIC` and `PSP/MUSIC`) are tracked now, and other
