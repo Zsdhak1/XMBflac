@@ -3,7 +3,7 @@
  * XMBflac - FLAC decoder (see flac_decoder.h). Compiled with -O3.
  *
  * Three modes, by the file's format:
- * - Mono and stereo at a rate the XMB plays: as they are, no extra memory.
+ * - Mono and stereo at a rate the XMB plays: as they are.
  * - Stereo or mono at 88.2, 96, 176.4 or 192 kHz: averaged down to twice the
  *   output rate, then halved with a half-band FIR filter.
  * - 3..8 channels: mixed to stereo with virtual surround (hrir.c).
@@ -18,15 +18,15 @@
 #include "mem.h"
 #include "wav.h"
 
-/* 16 KiB heap-backed read-ahead window (zero kernel stack cost): serves
- * dr_flac's 8 KiB refills and tiny header reads in larger Memory Stick batches. */
+/* Read-ahead: serves dr_flac's 8 KiB refills and tiny header reads with fewer,
+ * larger Memory Stick reads. */
 #define WINDOW_SIZE     16384
 
 /* Frames decoded aside for reads that start mid-frame or into an odd
  * address (dr_flac writes int16_t, which must be 2-byte aligned). */
 #define BOUNCE_FRAMES   256
 
-/* Scratch sample buffer for multi-channel downmixing (8 KiB). */
+/* Samples of a multi-channel file decoded before mixing them. */
 #define RAW_BUF_SAMPLES 4096
 
 /* Output frames decimated at a time. */
@@ -179,8 +179,8 @@ static bool seek_input(FlacDecoder *d, uint64_t in_frame)
     return drflac_seek_to_pcm_frame(d->flac, in_frame) != DRFLAC_FALSE;
 }
 
-/* Reads up to `frames` input frames into `dst` (out_channels interleaved),
- * downmixing 3..8 channels to stereo. */
+/* Reads up to `frames` frames at the input rate, with the output's channels:
+ * mono and stereo as they are, 3..8 mixed to stereo. */
 static uint32_t read_input_stereo(FlacDecoder *d, int16_t *dst, uint32_t frames)
 {
     drflac *flac = d->flac;

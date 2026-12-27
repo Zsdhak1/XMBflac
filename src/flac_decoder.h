@@ -4,8 +4,8 @@
  * interleaved, mono or stereo, at the rate wav.h gives. Wraps dr_flac.
  *
  * Pure code: I/O goes through a FlacReadFn and memory through mem.h, so it
- * runs unchanged in the host tests. Not thread-safe; needs a deep stack
- * (see kstack.h) for flac_decoder_open.
+ * runs unchanged in the host tests. Not thread-safe; opening and reading
+ * need a deep stack (see kstack.h).
  */
 #ifndef XMBFLAC_FLAC_DECODER_H
 #define XMBFLAC_FLAC_DECODER_H

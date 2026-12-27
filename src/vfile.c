@@ -301,8 +301,10 @@ static int pcm_job(void *arg)
             LOG_E("cannot open decoder for fd %08X, playing silence", (unsigned)v->fd);
         }
     }
-    if (v->decoder && v->reads <= 1)    /* the first two reads */
-        update_clock_floor();           /* until the decoder closes */
+    /* The floor only changes at the first two reads, and stays until the
+     * decoder closes. */
+    if (v->decoder && v->reads <= 1)
+        update_clock_floor();
     if (v->decoder)
         flac_decoder_read_pcm(v->decoder, job->offset, job->dst, job->len);
     else

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * XMBflac - 80-tap SADIE II D1 HRIR virtual surround convolver.
+ * XMBflac - virtual surround for multi-channel files (see hrir.h).
  */
 #include <stddef.h>
 #include <string.h>
@@ -10,7 +10,7 @@
 #include "mem.h"
 #include "vfpu_worker.h"
 
-#define LFE_GAIN   0.28f             /* scaled like the filters (HEADROOM_GAIN) */
+#define LFE_GAIN   0.28f             /* follows HEADROOM_GAIN in tools/gen_hrir.py */
 #define HRIR_CHUNK 128
 #define HRIR_HIST  (HRIR_TAPS - 1)   /* 79 */
 #define HRIR_BUF   216               /* >= 79 + 128 + 4, multiple of 4 (864 B, 16-byte aligned) */

@@ -49,8 +49,8 @@ typedef struct {
 
 typedef enum {
     WAV_OK = 0,
-    WAV_ERR_RATE = -1,                  /* sample rate the XMB rejects */
-    WAV_ERR_CHANNELS = -2,              /* more than 2 channels */
+    WAV_ERR_RATE = -1,                  /* rate not supported (see above) */
+    WAV_ERR_CHANNELS = -2,              /* none, or more than 8 */
     WAV_ERR_LENGTH = -3,                /* total samples unknown */
     WAV_ERR_TOO_LARGE = -4,             /* over the 4 GiB RIFF limit */
 } WavStatus;

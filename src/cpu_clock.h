@@ -2,7 +2,8 @@
 /*
  * XMBflac - a CPU clock floor while FLAC is being decoded.
  *
- * With the screen off the XMB asks for a clock too low to decode FLAC. Its
+ * With the screen off the XMB asks for a clock too low to decode FLAC, and
+ * the heaviest files need more than it asks for with the screen on. Its
  * requests are hooked: while a track plays, one below the floor gets the
  * floor instead, and any other passes as it is. So the XMB stays in charge
  * of the clock, and the plugin never has to put anything back.

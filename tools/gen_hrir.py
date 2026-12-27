@@ -241,7 +241,6 @@ def main() -> int:
         "BL_s": round(sum(abs(v) for v in bl_s), 3),
     })
 
-    # Reconstruct FL/BL to double-check raw peak mag at gain=HEADROOM_GAIN.
     header = [
         "/* SPDX-License-Identifier: GPL-3.0-or-later AND Apache-2.0 */",
         "/*",

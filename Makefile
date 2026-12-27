@@ -73,7 +73,8 @@ CPPFLAGS += $(CPPFLAGS_$(VARIANT))
 CFLAGS := -std=gnu11 -Os -g -G0 -fno-pic -mno-check-zero-division \
           -Wall -Wextra -Werror
 
-# Keep dr_flac at -O2 to fit PSP's 16 KiB I-cache; optimize our DSP loops at -O3.
+# The hot loops. dr_flac stays at -O2: -O3 makes it 10 KB bigger, and the PSP's
+# instruction cache only has 16. Everything else is at -Os.
 $(BUILD)/drflac_impl.o: CFLAGS += -O2
 $(BUILD)/flac_decoder.o: CFLAGS += -O3
 $(BUILD)/hrir.o: CFLAGS += -O3
