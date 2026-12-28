@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-28
+
 ### Added
 
 - UTF-8 tags: titles, artists, albums and genres in Chinese, Japanese and
@@ -70,6 +72,7 @@ First release.
   and while playing, up to 1536×1536, including progressive JPEGs.
 - FLAC tracks are labelled with the FLAC codec in the XMB.
 
-[Unreleased]: https://github.com/anxoCastro/XMBflac/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/anxoCastro/XMBflac/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/anxoCastro/XMBflac/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/anxoCastro/XMBflac/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/anxoCastro/XMBflac/releases/tag/v1.0.0
