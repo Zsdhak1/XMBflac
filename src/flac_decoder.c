@@ -1,6 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * XMBflac - FLAC decoder (see flac_decoder.h). Compiled with -O2.
+ * XMBflac - FLAC decoder (see flac_decoder.h). Compiled with -O3.
+ *
+ * Three modes, by the file's format:
+ * - Mono and stereo at a rate the XMB plays: as they are.
+ * - Stereo or mono at 88.2, 96, 176.4 or 192 kHz: averaged down to twice the
+ *   output rate, then halved with a half-band FIR filter.
+ * - 3..8 channels: mixed to stereo with virtual surround (hrir.c).
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -8,15 +14,34 @@
 
 #include "drflac_config.h"
 #include "flac_decoder.h"
+#include "hrir.h"
 #include "mem.h"
+#include "wav.h"
 
-/* dr_flac reads its 8 KiB buffer directly, but parses metadata and frame
- * headers with many tiny reads; those are served from this window. */
-#define WINDOW_SIZE   4096
+/* Read-ahead: serves dr_flac's 8 KiB refills and tiny header reads with fewer,
+ * larger Memory Stick reads. */
+#define WINDOW_SIZE     16384
 
 /* Frames decoded aside for reads that start mid-frame or into an odd
  * address (dr_flac writes int16_t, which must be 2-byte aligned). */
-#define BOUNCE_FRAMES 256
+#define BOUNCE_FRAMES   256
+
+/* Samples of a multi-channel file decoded before mixing them. */
+#define RAW_BUF_SAMPLES 4096
+
+/* Output frames decimated at a time. */
+#define DECIM_CHUNK     256
+
+/* 11-tap symmetric half-band FIR (unity DC gain = 32768, zero at Nyquist):
+ *   h = [459, 0, -2195, 0, 9928, 16384, 9928, 0, -2195, 0, 459] / 32768
+ * Needs 10 history samples at the 2x intermediate rate:
+ *   out[m] = FIR(in2x[2*m - 5 .. 2*m + 5]). */
+#define FIR_HIST_LEN    10
+#define FIR_HALF        5
+#define FIR_C0          16384
+#define FIR_C1          9928
+#define FIR_C3          (-2195)
+#define FIR_C5          459
 
 struct FlacDecoder {
     FlacReadFn read;
@@ -26,8 +51,15 @@ struct FlacDecoder {
     uint32_t window_offset;
     uint32_t window_len;
     drflac *flac;
-    uint32_t block_align;           /* bytes per PCM frame */
-    uint64_t next_frame;            /* where the previous read ended */
+    uint8_t in_channels, out_channels;
+    uint32_t block_align;           /* bytes per output PCM frame */
+    uint64_t out_total_frames;
+    uint64_t next_frame;            /* where the previous output read ended */
+    uint32_t decim;                 /* input rate / output rate: 1, 2 or 4 */
+    int16_t *raw_buf;               /* only with 3..8 channels, as `hrir` */
+    HrirState *hrir;
+    int16_t fir_hist[FIR_HIST_LEN * 2];
+    bool fir_valid;
     FlacDecoderStats stats;
     uint8_t window[WINDOW_SIZE];
     int16_t bounce[BOUNCE_FRAMES * 2];
@@ -68,7 +100,7 @@ static size_t on_read(void *user, void *buf, size_t len)
     size_t done = 0;
 
     while (done < len && d->pos < d->file_size) {
-        uint32_t want = len - done;
+        uint32_t want = (uint32_t)(len - done);
 
         if (d->pos >= d->window_offset && d->pos < d->window_offset + d->window_len) {
             uint32_t at = d->pos - d->window_offset;
@@ -81,22 +113,13 @@ static size_t on_read(void *user, void *buf, size_t len)
             continue;
         }
 
-        if (want >= WINDOW_SIZE) {
-            int r = read_file(d, d->pos, out + done, want);
-            if (r <= 0)
-                break;
-            done += r;
-            d->pos += r;
-            continue;
-        }
-
         int r = read_file(d, d->pos, d->window, WINDOW_SIZE);
         if (r <= 0) {
             d->window_len = 0;
             break;
         }
         d->window_offset = d->pos;
-        d->window_len = r;
+        d->window_len = (uint32_t)r;
     }
     return done;
 }
@@ -120,6 +143,166 @@ static drflac_bool32 on_tell(void *user, drflac_int64 *cursor)
     return DRFLAC_TRUE;
 }
 
+/* ---------------------------------------------------------- DSP helpers */
+
+static inline int16_t clamp_s16(int32_t v)
+{
+    if (v > 32767)
+        return 32767;
+    if (v < -32768)
+        return -32768;
+    return (int16_t)v;
+}
+
+static bool seek_input(FlacDecoder *d, uint64_t in_frame)
+{
+    if (d->flac->currentPCMFrame == in_frame)
+        return true;
+    hrir_reset(d->hrir);
+    return drflac_seek_to_pcm_frame(d->flac, in_frame) != DRFLAC_FALSE;
+}
+
+/* Reads up to `frames` frames as they are in the file. */
+static uint32_t read_input(FlacDecoder *d, int16_t *dst, uint32_t frames)
+{
+    return (uint32_t)drflac_read_pcm_frames_s16(d->flac, frames, dst);
+}
+
+/* Reads up to `frames` frames of 3..8 channels, mixed to stereo. */
+static uint32_t read_surround(FlacDecoder *d, int16_t *dst, uint32_t frames)
+{
+    uint32_t max_chunk = RAW_BUF_SAMPLES / d->in_channels;
+    uint32_t done = 0;
+    while (done < frames) {
+        uint32_t want = frames - done;
+        if (want > max_chunk)
+            want = max_chunk;
+        uint32_t got = read_input(d, d->raw_buf, want);
+        if (got == 0)
+            break;
+        hrir_process(d->hrir, d->raw_buf, dst + done * 2, got, d->in_channels);
+        done += got;
+        if (got < want)
+            break;
+    }
+    return done;
+}
+
+/* Reads `count` frames at twice the output rate: the input's own (`p` = 1), or
+ * the average of each two input frames (`p` = 2). */
+static uint32_t read_2x_frames(FlacDecoder *d, int16_t *dst, uint32_t count, uint32_t p)
+{
+    if (p == 1)
+        return read_input(d, dst, count);
+
+    unsigned ch = d->out_channels;
+    int16_t tmp[DECIM_CHUNK * 2];
+    uint32_t done = 0;
+
+    while (done < count) {
+        uint32_t pairs = count - done;
+        if (pairs > DECIM_CHUNK / 2)
+            pairs = DECIM_CHUNK / 2;
+        uint32_t got = read_input(d, tmp, pairs * 2) / 2;
+        const int16_t *in = tmp;
+        for (uint32_t i = 0; i < got; i++, in += 2 * ch)
+            for (unsigned c = 0; c < ch; c++)
+                *dst++ = (int16_t)((in[c] + in[ch + c] + 1) >> 1);
+        done += got;
+        if (got < pairs)
+            break;
+    }
+    return done;
+}
+
+/* Primes the 10-frame half-band FIR history for output frame `out_frame`,
+ * covering 2x frames [2*out_frame - 5 .. 2*out_frame + 4]. */
+static bool prime_fir_hist(FlacDecoder *d, uint64_t out_frame, uint32_t p, uint64_t total_2x)
+{
+    unsigned ch = d->out_channels;
+    memset(d->fir_hist, 0, sizeof(d->fir_hist));
+
+    int64_t first = (int64_t)(out_frame * 2) - FIR_HALF;
+    int64_t last = first + FIR_HIST_LEN;        /* exclusive */
+    int64_t lo = first < 0 ? 0 : first;
+    int64_t hi = last > (int64_t)total_2x ? (int64_t)total_2x : last;
+    if (lo < hi) {
+        if (!seek_input(d, (uint64_t)lo * p))
+            return false;
+        uint32_t dst_idx = (uint32_t)(lo - first);
+        uint32_t want = (uint32_t)(hi - lo);
+        if (read_2x_frames(d, d->fir_hist + dst_idx * ch, want, p) < want)
+            return false;
+    }
+    d->fir_valid = true;
+    return true;
+}
+
+/* Decodes mono or stereo down to 1/2 or 1/4 of its rate. */
+static uint32_t decode_decimate(FlacDecoder *d, uint64_t frame, int16_t *out, uint32_t frames)
+{
+    uint32_t p = d->decim / 2;
+    uint64_t total_2x = d->flac->totalPCMFrameCount / p;
+    unsigned ch = d->out_channels;
+
+    if (!d->fir_valid || frame != d->next_frame) {
+        if (!prime_fir_hist(d, frame, p, total_2x)) {
+            d->fir_valid = false;
+            return 0;
+        }
+    }
+
+    int16_t work[(FIR_HIST_LEN + 2 * DECIM_CHUNK) * 2];
+    uint32_t done = 0;
+
+    while (done < frames) {
+        uint32_t chunk = frames - done;
+        if (chunk > DECIM_CHUNK)
+            chunk = DECIM_CHUNK;
+
+        uint64_t cur_out = frame + done;
+        uint64_t idx_2x = cur_out * 2 + FIR_HALF;
+        uint32_t need_2x = chunk * 2;
+        uint32_t avail_2x = idx_2x < total_2x
+            ? (uint32_t)((total_2x - idx_2x) < need_2x ? (total_2x - idx_2x) : need_2x)
+            : 0;
+
+        memcpy(work, d->fir_hist, FIR_HIST_LEN * ch * sizeof(int16_t));
+        uint32_t got_2x = 0;
+        if (avail_2x > 0)
+            got_2x = read_2x_frames(d, work + FIR_HIST_LEN * ch, avail_2x, p);
+        /* A decoding error: stop at the last whole frame, so the next read
+         * seeks to its place instead of going on from here. */
+        bool failed = got_2x < avail_2x;
+        if (failed)
+            chunk = got_2x / 2;
+        if (got_2x < need_2x) {
+            memset(work + (FIR_HIST_LEN + got_2x) * ch, 0,
+                   (need_2x - got_2x) * ch * sizeof(int16_t));
+        }
+
+        int16_t *dst = out + done * ch;
+        for (uint32_t k = 0; k < chunk; k++) {
+            const int16_t *w = work + (k * 2) * ch;
+            for (unsigned c = 0; c < ch; c++) {
+                int32_t acc = FIR_C0 * (int32_t)w[5 * ch + c]
+                            + FIR_C1 * ((int32_t)w[4 * ch + c] + (int32_t)w[6 * ch + c])
+                            + FIR_C3 * ((int32_t)w[2 * ch + c] + (int32_t)w[8 * ch + c])
+                            + FIR_C5 * ((int32_t)w[0 * ch + c] + (int32_t)w[10 * ch + c]);
+                dst[k * ch + c] = clamp_s16((acc + 16384) >> 15);
+            }
+        }
+
+        done += chunk;
+        if (failed) {
+            d->fir_valid = false;
+            break;
+        }
+        memcpy(d->fir_hist, work + need_2x * ch, FIR_HIST_LEN * ch * sizeof(int16_t));
+    }
+    return done;
+}
+
 /* ------------------------------------------------------------------- API */
 
 FlacDecoder *flac_decoder_open(FlacReadFn read, void *ctx, uint32_t file_size)
@@ -133,24 +316,45 @@ FlacDecoder *flac_decoder_open(FlacReadFn read, void *ctx, uint32_t file_size)
     d->file_size = file_size;
 
     d->flac = drflac_open(on_read, on_seek, on_tell, d, &k_alloc);
-    if (!d->flac || d->flac->channels < 1 || d->flac->channels > 2) {
-        drflac_close(d->flac);
-        mem_free(d);
-        return NULL;
+    if (!d->flac)
+        goto fail;
+
+    FlacStreamInfo info = {
+        .sample_rate = d->flac->sampleRate,
+        .channels = d->flac->channels,
+        .bits_per_sample = d->flac->bitsPerSample,
+        .total_samples = d->flac->totalPCMFrameCount,
+    };
+    WavLayout layout;
+    if (wav_layout_for(&info, &layout) != WAV_OK)
+        goto fail;
+
+    d->in_channels = info.channels;
+    d->out_channels = (uint8_t)layout.channels;
+    d->block_align = layout.channels * sizeof(int16_t);
+    d->out_total_frames = layout.frames;
+    d->decim = info.sample_rate / layout.sample_rate;
+
+    if (d->in_channels > 2) {
+        d->raw_buf = mem_alloc(RAW_BUF_SAMPLES * sizeof(int16_t));
+        d->hrir = hrir_create(layout.sample_rate);
+        if (!d->raw_buf || !d->hrir)
+            goto fail;
     }
-    d->block_align = d->flac->channels * sizeof(int16_t);
 
     /*
      * Ignore the file's seek table and always use dr_flac's binary search
      * (available because CRC checks are on). Tables usually have a point
      * every 10 s, and dr_flac decodes forward from the point before the
-     * target: up to 10 s of audio, ~0.5 s on the PSP. Binary search has the
-     * same average cost and a worst case about 5x lower. It also makes
-     * broken tables harmless. It needs the total length, which every file
-     * we serve has (wav_layout_for rejects the others).
+     * target. Binary search has a much lower worst case and makes broken
+     * tables harmless.
      */
     d->flac->seekpointCount = 0;
     return d;
+
+fail:
+    flac_decoder_close(d);
+    return NULL;
 }
 
 void flac_decoder_close(FlacDecoder *d)
@@ -158,22 +362,34 @@ void flac_decoder_close(FlacDecoder *d)
     if (!d)
         return;
     drflac_close(d->flac);
+    hrir_destroy(d->hrir);
+    mem_free(d->raw_buf);
     mem_free(d);
 }
 
-/* Decodes up to `frames` frames starting at `frame`. Returns how many. */
+/* Decodes up to `frames` output frames starting at `frame`. Returns how many. */
 static uint32_t decode(FlacDecoder *d, uint64_t frame, int16_t *out, uint32_t frames)
 {
-    drflac *flac = d->flac;
-    if (frame >= flac->totalPCMFrameCount)
+    if (frame >= d->out_total_frames)
         return 0;
+    uint64_t left = d->out_total_frames - frame;
+    if (frames > left)
+        frames = (uint32_t)left;
     if (frame != d->next_frame)
         d->stats.seeks++;
-    if (flac->currentPCMFrame != frame && !drflac_seek_to_pcm_frame(flac, frame)) {
+
+    uint32_t got;
+    if (d->decim > 1) {
+        got = decode_decimate(d, frame, out, frames);
+    } else if (!seek_input(d, frame)) {
         d->next_frame = ~(uint64_t)0;
         return 0;
+    } else if (d->in_channels > 2) {
+        got = read_surround(d, out, frames);
+    } else {
+        got = read_input(d, out, frames);
     }
-    uint32_t got = (uint32_t)drflac_read_pcm_frames_s16(flac, frames, out);
+
     d->next_frame = frame + got;
     return got;
 }

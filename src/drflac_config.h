@@ -16,7 +16,7 @@
 #define DR_FLAC_NO_OGG
 #define DR_FLAC_NO_SIMD
 #define DR_FLAC_NO_WCHAR
-#define DR_FLAC_BUFFER_SIZE 8192    /* read size, bytes */
+#define DR_FLAC_BUFFER_SIZE 8192    /* read size, bytes (must fit in KSTACK_SIZE) */
 
 #include <dr_flac.h>
 

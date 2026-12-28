@@ -25,14 +25,15 @@ static int g_pll, g_cpu, g_bus;         /* as set; they read 1 MHz lower */
 static int g_changes;
 static bool g_intr_off;
 
-typedef enum { SCREEN_ON, SCREEN_OFF, HOLD, RELEASE, EVENTS } Event;
+typedef enum { SCREEN_ON, SCREEN_OFF, HOLD_LOW, HOLD_HIGH, RELEASE, EVENTS } Event;
 typedef enum { AFTER, BEFORE_CHANGE, AFTER_CHANGE, MOMENTS } Moment;
 
 #define LENGTH 5
 static struct { Event event; Moment moment; } g_next[LENGTH];
 static int g_at;                        /* the next event to run */
 static bool g_xmb_busy, g_plugin_busy;
-static bool g_screen_on, g_held;
+static bool g_screen_on;
+static int g_held;                      /* the floor; 0 if none */
 
 static void run_event(void);
 
@@ -77,12 +78,13 @@ static void run_event(void)
         g_screen_on = false;
         g_hook(74, 37, 37);
         break;
-    case HOLD:
-        g_held = true;
-        cpu_clock_hold();
+    case HOLD_LOW:
+    case HOLD_HIGH:
+        g_held = e == HOLD_LOW ? CPU_CLOCK_LOW_MHZ : CPU_CLOCK_HIGH_MHZ;
+        cpu_clock_hold(g_held);
         break;
     default:
-        g_held = false;
+        g_held = 0;
         cpu_clock_release();
         break;
     }
@@ -135,12 +137,18 @@ HookStatus hook_inline(void *target, void *replacement, HookTrampoline *tramp,
 
 static void check_clock(void)
 {
-    int cpu = g_screen_on ? 222 : g_held ? CPU_CLOCK_FLOOR_MHZ : 37;
-    if (g_cpu == cpu && g_bus == (g_screen_on ? 111 : g_held ? CPU_CLOCK_FLOOR_MHZ / 2 : 37))
+    int cpu = g_screen_on ? 222 : 37;
+    int bus = g_screen_on ? 111 : 37;
+    if (cpu < g_held) {
+        cpu = g_held;
+        bus = g_held / 2;
+    }
+    if (g_cpu == cpu && g_bus == bus)
         return;
     fprintf(stderr, "  CPU at %d, not %d MHz, after", g_cpu, cpu);
     for (int i = 0; i < LENGTH; i++) {
-        static const char *const k_events[] = { "on", "off", "hold", "release" };
+        static const char *const k_events[] = { "on", "off", "hold low", "hold high",
+                                               "release" };
         static const char *const k_moments[] = { "", "(before change)", "(after change)" };
         fprintf(stderr, " %s%s", k_events[g_next[i].event], k_moments[g_next[i].moment]);
     }
@@ -164,7 +172,7 @@ static void any_order(void)
         if (g_next[0].moment != AFTER)
             continue;                   /* nothing before it */
         g_at = LENGTH;
-        g_held = false;
+        g_held = 0;
         cpu_clock_release();
         g_screen_on = true;
         g_hook(222, 222, 111);
@@ -174,23 +182,31 @@ static void any_order(void)
     }
 }
 
-/* With the screen on, playing never changes the clock: it takes long. */
+/* With the screen on, only the highest floor changes the clock: it takes
+ * long. */
 static void screen_on(void)
 {
     g_at = LENGTH;
     g_hook(222, 222, 111);
     g_changes = 0;
     for (int i = 0; i < 10; i++) {
-        cpu_clock_hold();
-        cpu_clock_hold();
+        cpu_clock_hold(CPU_CLOCK_LOW_MHZ);
+        cpu_clock_hold(CPU_CLOCK_MID_MHZ);
+        cpu_clock_hold(CPU_CLOCK_XMB_MHZ);
         cpu_clock_release();
     }
     CHECK_EQ(g_changes, 0);
+    cpu_clock_hold(CPU_CLOCK_HIGH_MHZ);
+    CHECK_EQ(g_cpu, 333);
+    cpu_clock_hold(CPU_CLOCK_MID_MHZ);
+    CHECK_EQ(g_cpu, 222);
+    cpu_clock_release();
+    CHECK_EQ(g_changes, 2);
 
     g_hook(74, 37, 37);
     g_changes = 0;
     for (int i = 0; i < 10; i++)
-        cpu_clock_hold();
+        cpu_clock_hold(CPU_CLOCK_LOW_MHZ);
     CHECK_EQ(g_changes, 1);
     cpu_clock_release();
     CHECK_EQ(g_changes, 2);
@@ -202,13 +218,26 @@ static void no_requests(void)
 {
     g_at = LENGTH;
     g_changes = 0;
-    cpu_clock_hold();
+    cpu_clock_hold(CPU_CLOCK_LOW_MHZ);
     cpu_clock_release();
     CHECK_EQ(g_changes, 0);
 }
 
+static void floors(void)
+{
+    CHECK_EQ(cpu_clock_floor_for(44100, 1), CPU_CLOCK_LOW_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(48000, 2), CPU_CLOCK_LOW_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(88200, 2), CPU_CLOCK_MID_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(96000, 2), CPU_CLOCK_MID_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(176400, 2), CPU_CLOCK_HIGH_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(192000, 1), CPU_CLOCK_HIGH_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(44100, 3), CPU_CLOCK_HIGH_MHZ);
+    CHECK_EQ(cpu_clock_floor_for(48000, 8), CPU_CLOCK_HIGH_MHZ);
+}
+
 void test_clock(void)
 {
+    floors();
     g_function = 0;
     CHECK(cpu_clock_install() < 0);
     no_requests();

@@ -44,6 +44,7 @@ DIST   := build/dist
 
 SRCS_common  := src/main.c src/io_hooks.c src/vfile.c src/cpu_clock.c src/hook.c src/kstack.c \
                 src/mem.c src/flac_meta.c src/flac_decoder.c src/drflac_impl.c \
+                src/hrir.c src/vfpu_worker.c \
                 src/wav.c src/path.c src/jpeg.c src/cover.c src/xmb_patch.c src/xmb_cover.c \
                 src/xmb_tramp.c src/xmb_codec.c src/xmb_utf8.c src/flac_names.c \
                 src/rco_icon.c src/flac_icon_data.c
@@ -72,8 +73,11 @@ CPPFLAGS += $(CPPFLAGS_$(VARIANT))
 CFLAGS := -std=gnu11 -Os -g -G0 -fno-pic -mno-check-zero-division \
           -Wall -Wextra -Werror
 
-# The decoder is the hot loop: -O2 there, -Os (smaller) everywhere else.
-$(BUILD)/drflac_impl.o $(BUILD)/flac_decoder.o: CFLAGS += -O2
+# The hot loops. dr_flac stays at -O2: -O3 makes it 10 KB bigger, and the PSP's
+# instruction cache only has 16. Everything else is at -Os.
+$(BUILD)/drflac_impl.o: CFLAGS += -O2
+$(BUILD)/flac_decoder.o: CFLAGS += -O3
+$(BUILD)/hrir.o: CFLAGS += -O3
 
 # Kernel module: no newlib. The C runtime functions (memcpy, prnt...) come
 # from SysclibForKernel through libpspkernel; libgcc provides 64-bit helpers.
@@ -124,7 +128,8 @@ $(BUILD)/$(TARGET).prx: $(BUILD)/$(TARGET).elf
 
 # Zip laid out like the root of the Memory Stick: extract it there, then add
 # "vsh, ms0:/SEPLUGINS/xmbflac.prx, on" to SEPLUGINS/PLUGINS.TXT. The GPL
-# requires the license text to travel with the binary.
+# and the Apache License (the virtual surround's data) require their texts to
+# travel with the binary.
 PKG := $(TARGET)-$(VERSION)-$(VARIANT)
 
 dist: $(BUILD)/$(TARGET).prx
@@ -132,7 +137,9 @@ dist: $(BUILD)/$(TARGET).prx
 	mkdir -p $(DIST)/$(PKG)/SEPLUGINS
 	cp $< $(DIST)/$(PKG)/SEPLUGINS/
 	cp LICENSE $(DIST)/$(PKG)/LICENSE.txt
-	cd $(DIST)/$(PKG) && zip -qr ../$(PKG).zip SEPLUGINS LICENSE.txt
+	cat third_party/sadie_ii/README.md third_party/sadie_ii/LICENSE \
+	    > $(DIST)/$(PKG)/LICENSE-SADIE-II.txt
+	cd $(DIST)/$(PKG) && zip -qr ../$(PKG).zip SEPLUGINS LICENSE.txt LICENSE-SADIE-II.txt
 	rm -rf $(DIST)/$(PKG)
 	@echo "package: $(DIST)/$(PKG).zip"
 

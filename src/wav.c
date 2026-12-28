@@ -25,23 +25,54 @@ bool wav_rate_supported(uint32_t rate)
     }
 }
 
+uint32_t wav_output_rate(uint32_t rate, unsigned channels)
+{
+    if (wav_rate_supported(rate))
+        return rate;
+    if (channels > 2)                   /* more than the CPU can decode */
+        return 0;
+    switch (rate) {
+    case 88200:
+    case 176400:
+        return 44100;
+    case 96000:
+    case 192000:
+        return 48000;
+    default:
+        return 0;
+    }
+}
+
+uint16_t wav_output_channels(unsigned channels)
+{
+    if (channels < 1 || channels > 8)
+        return 0;
+    return channels == 1 ? 1 : 2;
+}
+
 WavStatus wav_layout_for(const FlacStreamInfo *flac, WavLayout *layout)
 {
-    if (!wav_rate_supported(flac->sample_rate))
+    uint32_t out_rate = wav_output_rate(flac->sample_rate, flac->channels);
+    if (out_rate == 0)
         return WAV_ERR_RATE;
-    if (flac->channels > 2)
+    uint16_t out_ch = wav_output_channels(flac->channels);
+    if (out_ch == 0)
         return WAV_ERR_CHANNELS;
     if (flac->total_samples == 0)
         return WAV_ERR_LENGTH;
 
-    uint32_t block_align = flac->channels * (WAV_BITS_PER_SAMPLE / 8);
-    uint64_t data_size = flac->total_samples * block_align;
+    uint64_t out_frames = flac->total_samples / (flac->sample_rate / out_rate);
+    if (out_frames == 0)
+        return WAV_ERR_LENGTH;
+
+    uint32_t block_align = out_ch * (WAV_BITS_PER_SAMPLE / 8);
+    uint64_t data_size = out_frames * block_align;
     if (data_size > UINT32_MAX - WAV_DATA_OFFSET)
         return WAV_ERR_TOO_LARGE;
 
-    layout->sample_rate = flac->sample_rate;
-    layout->channels = flac->channels;
-    layout->frames = (uint32_t)flac->total_samples;
+    layout->sample_rate = out_rate;
+    layout->channels = out_ch;
+    layout->frames = (uint32_t)out_frames;
     layout->data_offset = WAV_DATA_OFFSET;
     layout->data_size = (uint32_t)data_size;
     layout->file_size = WAV_DATA_OFFSET + (uint32_t)data_size;

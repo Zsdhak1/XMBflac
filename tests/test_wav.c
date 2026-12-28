@@ -37,6 +37,30 @@ static void layout(void)
     f = flac(22050, 1, 8, 100);
     CHECK_EQ(wav_layout_for(&f, &l), WAV_OK);
     CHECK_EQ(l.data_size, 200);
+
+    /* Hi-Res and multi-channel mapping. */
+    CHECK_EQ(wav_output_rate(48000, 2), 48000);
+    CHECK_EQ(wav_output_rate(88200, 2), 44100);
+    CHECK_EQ(wav_output_rate(96000, 1), 48000);
+    CHECK_EQ(wav_output_rate(176400, 2), 44100);
+    CHECK_EQ(wav_output_rate(192000, 2), 48000);
+    CHECK_EQ(wav_output_channels(1), 1);
+    for (unsigned ch = 2; ch <= 8; ch++) {
+        CHECK_EQ(wav_output_channels(ch), 2);
+        CHECK_EQ(wav_output_rate(44100, ch), 44100);
+    }
+
+    f = flac(192000, 2, 24, 192000 * 4 + 3);
+    CHECK_EQ(wav_layout_for(&f, &l), WAV_OK);
+    CHECK_EQ(l.sample_rate, 48000);
+    CHECK_EQ(l.frames, 48000 * 4);
+    CHECK_EQ(l.data_size, 48000u * 4 * 4);
+
+    f = flac(48000, 6, 24, 48000 * 2);
+    CHECK_EQ(wav_layout_for(&f, &l), WAV_OK);
+    CHECK_EQ(l.sample_rate, 48000);
+    CHECK_EQ(l.channels, 2);
+    CHECK_EQ(l.frames, 48000 * 2);
 }
 
 static void rejected(void)
@@ -44,11 +68,18 @@ static void rejected(void)
     WavLayout l;
     FlacStreamInfo f;
 
-    f = flac(96000, 2, 24, 1000);
+    f = flac(0, 2, 16, 1000);
     CHECK_EQ(wav_layout_for(&f, &l), WAV_ERR_RATE);
-    f = flac(88200, 2, 16, 1000);
+    static const uint32_t k_rates[] = { 8000, 16000, 24000, 64000, 132300, 352800, 384000, 655350 };
+    for (unsigned i = 0; i < sizeof(k_rates) / sizeof(k_rates[0]); i++) {
+        f = flac(k_rates[i], 2, 16, 1000);
+        CHECK_EQ(wav_layout_for(&f, &l), WAV_ERR_RATE);
+    }
+    f = flac(96000, 6, 24, 1000);           /* too much for the CPU */
     CHECK_EQ(wav_layout_for(&f, &l), WAV_ERR_RATE);
-    f = flac(48000, 6, 16, 1000);
+    f = flac(48000, 0, 16, 1000);
+    CHECK_EQ(wav_layout_for(&f, &l), WAV_ERR_CHANNELS);
+    f = flac(48000, 9, 16, 1000);
     CHECK_EQ(wav_layout_for(&f, &l), WAV_ERR_CHANNELS);
     f = flac(48000, 2, 16, 0);
     CHECK_EQ(wav_layout_for(&f, &l), WAV_ERR_LENGTH);

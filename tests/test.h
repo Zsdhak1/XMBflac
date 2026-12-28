@@ -44,5 +44,6 @@ void test_wav(void);
 void test_cover(void);
 void test_xmb(void);
 void test_clock(void);
+void test_hrir(void);
 
 #endif /* XMBFLAC_TEST_H */

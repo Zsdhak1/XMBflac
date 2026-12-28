@@ -13,11 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other languages now show correctly in the XMB instead of as `?`. The XMB
   could already decode UTF-8, but read the tags of WAV files, which is how
   it sees FLAC files, in the system's encoding (thanks @Zsdhak1).
+- FLAC files at 88.2, 96, 176.4 and 192 kHz, and with 3 to 8 channels up to
+  48 kHz, are now listed and played, converted on the fly to 44.1 or 48 kHz
+  stereo (thanks @Zsdhak1).
+- Virtual surround for files with 3 to 8 channels: over headphones, each
+  channel sounds as if it came from its own speaker around you (thanks
+  @Zsdhak1).
 
 ### Changed
 
 - With the screen off, the CPU is kept at 95 MHz instead of 133 MHz while a
-  FLAC track plays (#7, suggested by @NBA2K1).
+  FLAC track of up to 48 kHz stereo plays (#7, suggested by @NBA2K1).
 - A FLAC track's Information shows the bits per sample and channels of the
   file itself (for example "FLAC 24 bits 2 ch.") instead of always 16 bits.
   Playback is still 16-bit, as the PSP's audio output is.

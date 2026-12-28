@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * XMBflac - FLAC decoder producing the PCM of the virtual WAV: 16-bit,
- * interleaved, with the file's 1 or 2 channels. Wraps dr_flac.
+ * interleaved, mono or stereo, at the rate wav.h gives. Wraps dr_flac.
  *
  * Pure code: I/O goes through a FlacReadFn and memory through mem.h, so it
- * runs unchanged in the host tests. Not thread-safe; needs a deep stack
- * (see kstack.h) for flac_decoder_open.
+ * runs unchanged in the host tests. Not thread-safe; opening and reading
+ * need a deep stack (see kstack.h).
  */
 #ifndef XMBFLAC_FLAC_DECODER_H
 #define XMBFLAC_FLAC_DECODER_H
@@ -22,7 +22,7 @@ typedef struct {
 } FlacDecoderStats;
 
 /* `read` and `ctx` must stay valid until flac_decoder_close. NULL if the
- * file is not a FLAC stream with 1 or 2 channels, or out of memory. */
+ * file is not a FLAC stream wav.h supports, or out of memory. */
 FlacDecoder *flac_decoder_open(FlacReadFn read, void *ctx, uint32_t file_size);
 
 void flac_decoder_close(FlacDecoder *d);

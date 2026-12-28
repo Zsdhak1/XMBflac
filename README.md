@@ -87,9 +87,18 @@ Rules:
 - FLAC files are only listed as WAV in the folders the XMB plays music
   from, `MUSIC` and `PSP/MUSIC`, and their subfolders: other folders, and
   other plugins browsing them, see the files as they are.
-- Only FLAC files the XMB can play as WAV are shown: 11.025, 22.05, 32,
-  44.1 or 48 kHz, mono or stereo. Others (for example 96 kHz) stay hidden
-  until resampling and downmixing are implemented.
+- Only FLAC files the PSP can play are shown: mono or stereo at 11.025,
+  22.05, 32, 44.1, 48, 88.2, 96, 176.4 or 192 kHz, and 3 to 8 channels up to
+  48 kHz. The others stay hidden.
+- Files above 48 kHz are converted on the fly to 44.1 or 48 kHz, the most the
+  XMB plays, by averaging and a half-band FIR filter.
+- Files with 3 to 8 channels are mixed to stereo with virtual surround: over
+  headphones, each channel sounds as if it came from its own speaker around
+  you. `src/hrir.c` does it on the VFPU, in a thread of its own.
+- With the screen off, the XMB lowers the CPU to 37 MHz. While a track plays,
+  `src/cpu_clock.c` hooks those requests and keeps it at 95 MHz (up to 48 kHz),
+  166 MHz (88.2 and 96 kHz) or 333 MHz (176.4 and 192 kHz, or more than two
+  channels). These last ones need 333 MHz with the screen on too.
 - Calls that do not concern a FLAC file go straight to the original
   functions.
 
@@ -135,9 +144,11 @@ make test               # host unit tests (no PSP toolchain needed)
 | `src/main.c` | Module entry points |
 | `src/io_hooks.c` | The iofilemgr hooks |
 | `src/vfile.c` | Virtual WAV files (open files, read, seek) |
-| `src/flac_decoder.c` | Decodes FLAC to the WAV's 16-bit PCM (wraps dr_flac) |
+| `src/flac_decoder.c` | Decodes FLAC to the WAV's 16-bit PCM, converting Hi-Res and multi-channel files (wraps dr_flac) |
+| `src/hrir.c`, `src/hrir_data.h` | Virtual surround for multi-channel files, and its filters (generated) |
+| `src/vfpu_worker.c` | Runs the VFPU code in its own thread |
 | `src/drflac_config.h`, `src/drflac_impl.c` | dr_flac configuration and build |
-| `src/cpu_clock.c` | Keeps the CPU fast enough while a FLAC track plays with the screen off |
+| `src/cpu_clock.c` | Keeps the CPU fast enough while a FLAC track plays |
 | `src/kstack.c` | Runs deep code on an extended kernel stack |
 | `src/mem.c` | Memory allocation for the decoder |
 | `src/flac_meta.c` | Reads the FLAC STREAMINFO block and tags |
@@ -148,14 +159,22 @@ make test               # host unit tests (no PSP toolchain needed)
 | `src/flac_names.c` | The set of FLAC names the codec label patches look up |
 | `src/rco_icon.c`, `src/flac_icon_data.c` | The FLAC icon, served inside the XMB's resource file |
 | `tools/flac_icon.py`, `tools/rlz.py` | Draw and compress the FLAC icon (Python 3 and Pillow) |
+| `tools/gen_hrir.py` | Generates the virtual surround's filters (Python 3) |
 | `src/xmb_tramp.c`, `src/mips.h` | Trampoline code for the patches, and a small MIPS encoder |
 | `src/cover.c`, `src/jpeg.c` | The cover slot: JPEG checks and layout |
 | `src/log.c` | Debug logger |
 | `src/sysctrl.h`, `src/sysctrl_imports.S` | The ARK-4 functions used |
 | `tests/` | Host tests for the code that does not call the PSP firmware, with a small MIPS interpreter for the trampolines; the decoder tests need `ffmpeg` |
 | `third_party/dr_flac/` | dr_flac 0.13.5, public domain or MIT-0 |
+| `third_party/sadie_ii/` | Origin and license of the virtual surround's data, Apache 2.0 |
 
 ## License
 
 XMBflac is free software, released under the GNU General Public License,
 version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+
+The virtual surround's filters come from the
+[SADIE II database](https://www.york.ac.uk/sadie-project/database.html)
+(University of York), through
+[OpenAL Soft](https://github.com/kcat/openal-soft), under the Apache License
+2.0. See [third_party/sadie_ii](third_party/sadie_ii/README.md).

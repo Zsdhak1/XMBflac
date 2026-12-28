@@ -63,6 +63,7 @@ typedef struct {
     FlacDecoder *decoder;           /* NULL until the first audio read */
     bool decoder_failed;
     u32 next_offset;                /* PCM offset where the last read ended */
+    int clock_floor_mhz;            /* the CPU clock it needs */
     u32 reads, read_us, max_read_us;
 } VFile;
 
@@ -189,8 +190,11 @@ static int open_job(void *arg)
     if (!cover_prepare(read_at, &reader, &picture, WAV_COVER_SLOT, &v->cover) && picture.length)
         LOG_D("cover not usable (%u bytes): %s", (unsigned)picture.length, job->path);
 
-    LOG_I("open fd %08X: %u Hz, %u ch, %u s, \"%s\", cover %ux%u: %s", (unsigned)job->fd,
-          (unsigned)v->layout.sample_rate, (unsigned)v->layout.channels,
+    v->clock_floor_mhz = cpu_clock_floor_for(info.sample_rate, info.channels);
+    LOG_I("open fd %08X: in %u Hz/%u ch -> out %u Hz/%u ch (floor %d MHz), %u s, \"%s\", "
+          "cover %ux%u: %s",
+          (unsigned)job->fd, (unsigned)info.sample_rate, (unsigned)info.channels,
+          (unsigned)v->layout.sample_rate, (unsigned)v->layout.channels, v->clock_floor_mhz,
           (unsigned)(v->layout.frames / v->layout.sample_rate), tags.value[FLAC_TAG_TITLE],
           (unsigned)v->cover.width, (unsigned)v->cover.height, job->path);
     return 0;
@@ -258,6 +262,30 @@ typedef struct {
     u32 len;
 } PcmJob;
 
+/*
+ * Sets the clock floor to the highest among the files being decoded. The XMB
+ * reads every file it lists once: until the second read, a file does not take
+ * the clock above the XMB's own, as each change is slow. k1 = 0, lock held.
+ */
+static void update_clock_floor(void)
+{
+    int floor = 0;
+    for (int i = 0; i < VFILE_MAX; i++) {
+        const VFile *v = &g_files[i];
+        if (!v->decoder)
+            continue;
+        int mhz = v->clock_floor_mhz;
+        if (v->reads == 0 && mhz > CPU_CLOCK_XMB_MHZ)
+            mhz = CPU_CLOCK_XMB_MHZ;
+        if (mhz > floor)
+            floor = mhz;
+    }
+    if (floor > 0)
+        cpu_clock_hold(floor);
+    else
+        cpu_clock_release();            /* playback is over */
+}
+
 /* On the extended stack, k1 = 0, lock held. */
 static int pcm_job(void *arg)
 {
@@ -268,13 +296,15 @@ static int pcm_job(void *arg)
         SceOff size = g_io->lseek(v->fd, 0, PSP_SEEK_END);
         if (size > 0 && size <= 0xFFFFFFFFLL)
             v->decoder = flac_decoder_open(read_at, &v->reader, (u32)size);
-        if (v->decoder) {
-            cpu_clock_hold();           /* until the last decoder closes */
-        } else {
+        if (!v->decoder) {
             v->decoder_failed = true;
             LOG_E("cannot open decoder for fd %08X, playing silence", (unsigned)v->fd);
         }
     }
+    /* The floor only changes at the first two reads, and stays until the
+     * decoder closes. */
+    if (v->decoder && v->reads <= 1)
+        update_clock_floor();
     if (v->decoder)
         flac_decoder_read_pcm(v->decoder, job->offset, job->dst, job->len);
     else
@@ -453,12 +483,9 @@ int vfile_close(SceUID fd)
         read_us = v->read_us;
         max_read_us = v->max_read_us;
         v->decoder = NULL;
-        bool decoding = false;
-        for (int i = 0; i < VFILE_MAX; i++)
-            decoding |= g_files[i].decoder != NULL;
-        if (decoder && !decoding) {     /* the last one: playback is over */
+        if (decoder) {
             u32 k1 = k1_enter_kernel();
-            cpu_clock_release();
+            update_clock_floor();
             k1_restore(k1);
         }
         read_ahead_release(v);

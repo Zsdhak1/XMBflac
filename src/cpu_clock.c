@@ -29,33 +29,38 @@
 
 #define SET_CLOCKS_NID 0x469989AD
 
-#define FLOOR_BUS_MHZ (CPU_CLOCK_FLOOR_MHZ / 2)
-
 typedef struct {
     int pll, cpu, bus;
 } Clocks;
 
-/* The clock should be g_request, raised to the floor if g_floor_on. Both
- * change with interrupts suspended, and g_version with them. */
+/* The clock should be g_request, raised to g_floor if below. Both change with
+ * interrupts suspended, and g_version with them. */
 static Clocks g_request;            /* the XMB's last one; all 0 until then */
-static bool g_floor_on;
+static int g_floor;                 /* in MHz; 0 if there is none */
 static volatile u32 g_version;
 
 static HookTrampoline g_trampoline;
 static int (*g_set_clocks)(int pll, int cpu, int bus);  /* the original */
 
-static bool below_floor(Clocks c)
+int cpu_clock_floor_for(uint32_t sample_rate, uint8_t channels)
 {
-    return c.cpu > 0 && c.cpu < CPU_CLOCK_FLOOR_MHZ;
+    if (channels > 2 || sample_rate > 96000)
+        return CPU_CLOCK_HIGH_MHZ;
+    return sample_rate > 48000 ? CPU_CLOCK_MID_MHZ : CPU_CLOCK_LOW_MHZ;
 }
 
-static Clocks raise_to_floor(Clocks c)
+static bool below_floor(Clocks c, int floor)
 {
-    if (c.pll < CPU_CLOCK_FLOOR_MHZ)
-        c.pll = CPU_CLOCK_FLOOR_MHZ;
-    if (c.bus < FLOOR_BUS_MHZ)
-        c.bus = FLOOR_BUS_MHZ;
-    c.cpu = CPU_CLOCK_FLOOR_MHZ;
+    return c.cpu > 0 && c.cpu < floor;
+}
+
+static Clocks raise_to_floor(Clocks c, int floor)
+{
+    if (c.pll < floor)
+        c.pll = floor;
+    if (c.bus < floor / 2)
+        c.bus = floor / 2;
+    c.cpu = floor;
     return c;
 }
 
@@ -73,10 +78,11 @@ static int apply(void)
         int intr = sceKernelCpuSuspendIntr();
         version = g_version;
         Clocks asked = g_request;
-        bool raise = g_floor_on && below_floor(asked);
+        int floor = g_floor;
         sceKernelCpuResumeIntr(intr);
 
-        Clocks c = raise ? raise_to_floor(asked) : asked;
+        bool raise = below_floor(asked, floor);
+        Clocks c = raise ? raise_to_floor(asked, floor) : asked;
         ret = g_set_clocks(c.pll, c.cpu, c.bus);
         LOG_I("XMB's request of %d/%d/%d MHz %s: %08X, CPU at %d, bus at %d", asked.pll,
               asked.cpu, asked.bus, raise ? "raised to the floor" : "set as it is", (unsigned)ret,
@@ -107,36 +113,36 @@ int cpu_clock_install(void)
         LOG_E("cannot hook scePower_%08X: %d", (unsigned)SET_CLOCKS_NID, s);
         return -1;
     }
-    LOG_I("hook installed, floor of %d MHz", CPU_CLOCK_FLOOR_MHZ);
+    LOG_I("hook installed");
     return 0;
 }
 
-static void set_floor(bool on)
+static void set_floor(int mhz)
 {
     int intr = sceKernelCpuSuspendIntr();
-    bool changed = g_floor_on != on;
-    bool matters = below_floor(g_request);
+    bool changed = g_floor != mhz;
+    bool matters = below_floor(g_request, g_floor) || below_floor(g_request, mhz);
     if (changed) {
-        g_floor_on = on;
+        g_floor = mhz;
         g_version++;
     }
     sceKernelCpuResumeIntr(intr);
 
-    /* A request at or above the floor is the same with and without it: leave
-     * the clock alone, someone else may have set it (ARK-4 can fix the XMB's
+    /* A request at or above both floors is the same with either: leave the
+     * clock alone, someone else may have set it (ARK-4 can fix the XMB's
      * clock). Without the hook there is never a request. */
     if (changed && matters)
         apply();
 }
 
-void cpu_clock_hold(void)
+void cpu_clock_hold(int mhz)
 {
-    set_floor(true);
+    set_floor(mhz);
 }
 
 void cpu_clock_release(void)
 {
-    set_floor(false);
+    set_floor(0);
 }
 
 int cpu_clock_mhz(void)
