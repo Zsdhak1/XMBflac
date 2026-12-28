@@ -267,6 +267,7 @@ HrirState *hrir_create(uint32_t rate)
     if (a > 0.5f)
         a = 0.5f;
     s->lfe_alpha = a;
+    vfpu_worker_start();
     return s;
 }
 

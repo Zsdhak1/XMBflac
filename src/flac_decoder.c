@@ -43,12 +43,6 @@
 #define FIR_C3          (-2195)
 #define FIR_C5          459
 
-typedef enum {
-    MODE_PASSTHROUGH,
-    MODE_DOWNMIX,
-    MODE_DECIMATE,
-} DecodeMode;
-
 struct FlacDecoder {
     FlacReadFn read;
     void *ctx;
@@ -57,15 +51,13 @@ struct FlacDecoder {
     uint32_t window_offset;
     uint32_t window_len;
     drflac *flac;
-    uint32_t in_rate, out_rate;
     uint8_t in_channels, out_channels;
     uint32_t block_align;           /* bytes per output PCM frame */
     uint64_t out_total_frames;
     uint64_t next_frame;            /* where the previous output read ended */
-    DecodeMode mode;
-    uint32_t decim;                 /* in_rate / out_rate in MODE_DECIMATE: 2 or 4 */
-    int16_t *raw_buf;               /* allocated only in MODE_DOWNMIX */
-    HrirState *hrir;                /* allocated only in MODE_DOWNMIX */
+    uint32_t decim;                 /* input rate / output rate: 1, 2 or 4 */
+    int16_t *raw_buf;               /* only with 3..8 channels, as `hrir` */
+    HrirState *hrir;
     int16_t fir_hist[FIR_HIST_LEN * 2];
     bool fir_valid;
     FlacDecoderStats stats;
@@ -121,15 +113,6 @@ static size_t on_read(void *user, void *buf, size_t len)
             continue;
         }
 
-        if (want >= WINDOW_SIZE) {
-            int r = read_file(d, d->pos, out + done, want);
-            if (r <= 0)
-                break;
-            done += (size_t)r;
-            d->pos += (uint32_t)r;
-            continue;
-        }
-
         int r = read_file(d, d->pos, d->window, WINDOW_SIZE);
         if (r <= 0) {
             d->window_len = 0;
@@ -179,22 +162,22 @@ static bool seek_input(FlacDecoder *d, uint64_t in_frame)
     return drflac_seek_to_pcm_frame(d->flac, in_frame) != DRFLAC_FALSE;
 }
 
-/* Reads up to `frames` frames at the input rate, with the output's channels:
- * mono and stereo as they are, 3..8 mixed to stereo. */
-static uint32_t read_input_stereo(FlacDecoder *d, int16_t *dst, uint32_t frames)
+/* Reads up to `frames` frames as they are in the file. */
+static uint32_t read_input(FlacDecoder *d, int16_t *dst, uint32_t frames)
 {
-    drflac *flac = d->flac;
+    return (uint32_t)drflac_read_pcm_frames_s16(d->flac, frames, dst);
+}
 
-    if (d->in_channels <= 2)
-        return (uint32_t)drflac_read_pcm_frames_s16(flac, frames, dst);
-
+/* Reads up to `frames` frames of 3..8 channels, mixed to stereo. */
+static uint32_t read_surround(FlacDecoder *d, int16_t *dst, uint32_t frames)
+{
     uint32_t max_chunk = RAW_BUF_SAMPLES / d->in_channels;
     uint32_t done = 0;
     while (done < frames) {
         uint32_t want = frames - done;
         if (want > max_chunk)
             want = max_chunk;
-        uint32_t got = (uint32_t)drflac_read_pcm_frames_s16(flac, want, d->raw_buf);
+        uint32_t got = read_input(d, d->raw_buf, want);
         if (got == 0)
             break;
         hrir_process(d->hrir, d->raw_buf, dst + done * 2, got, d->in_channels);
@@ -210,7 +193,7 @@ static uint32_t read_input_stereo(FlacDecoder *d, int16_t *dst, uint32_t frames)
 static uint32_t read_2x_frames(FlacDecoder *d, int16_t *dst, uint32_t count, uint32_t p)
 {
     if (p == 1)
-        return read_input_stereo(d, dst, count);
+        return read_input(d, dst, count);
 
     unsigned ch = d->out_channels;
     int16_t tmp[DECIM_CHUNK * 2];
@@ -220,7 +203,7 @@ static uint32_t read_2x_frames(FlacDecoder *d, int16_t *dst, uint32_t count, uin
         uint32_t pairs = count - done;
         if (pairs > DECIM_CHUNK / 2)
             pairs = DECIM_CHUNK / 2;
-        uint32_t got = read_input_stereo(d, tmp, pairs * 2) / 2;
+        uint32_t got = read_input(d, tmp, pairs * 2) / 2;
         const int16_t *in = tmp;
         for (uint32_t i = 0; i < got; i++, in += 2 * ch)
             for (unsigned c = 0; c < ch; c++)
@@ -333,50 +316,30 @@ FlacDecoder *flac_decoder_open(FlacReadFn read, void *ctx, uint32_t file_size)
     d->file_size = file_size;
 
     d->flac = drflac_open(on_read, on_seek, on_tell, d, &k_alloc);
-    if (!d->flac) {
-        mem_free(d);
-        return NULL;
-    }
+    if (!d->flac)
+        goto fail;
 
-    uint32_t out_rate = wav_output_rate(d->flac->sampleRate, d->flac->channels);
-    uint16_t out_ch = wav_output_channels(d->flac->channels);
-    uint64_t out_frames = out_rate ? d->flac->totalPCMFrameCount / (d->flac->sampleRate / out_rate)
-                                   : 0;
-    if (out_rate == 0 || out_ch == 0 || out_frames == 0) {
-        drflac_close(d->flac);
-        mem_free(d);
-        return NULL;
-    }
+    FlacStreamInfo info = {
+        .sample_rate = d->flac->sampleRate,
+        .channels = d->flac->channels,
+        .bits_per_sample = d->flac->bitsPerSample,
+        .total_samples = d->flac->totalPCMFrameCount,
+    };
+    WavLayout layout;
+    if (wav_layout_for(&info, &layout) != WAV_OK)
+        goto fail;
 
-    d->in_rate = d->flac->sampleRate;
-    d->out_rate = out_rate;
-    d->in_channels = (uint8_t)d->flac->channels;
-    d->out_channels = (uint8_t)out_ch;
-    d->block_align = out_ch * sizeof(int16_t);
-    d->out_total_frames = out_frames;
+    d->in_channels = info.channels;
+    d->out_channels = (uint8_t)layout.channels;
+    d->block_align = layout.channels * sizeof(int16_t);
+    d->out_total_frames = layout.frames;
+    d->decim = info.sample_rate / layout.sample_rate;
 
-    if (d->in_channels > 2)
-        d->mode = MODE_DOWNMIX;
-    else if (d->in_rate == d->out_rate)
-        d->mode = MODE_PASSTHROUGH;
-    else
-        d->mode = MODE_DECIMATE;
-    d->decim = d->in_rate / d->out_rate;
-
-    if (d->mode == MODE_DOWNMIX) {
+    if (d->in_channels > 2) {
         d->raw_buf = mem_alloc(RAW_BUF_SAMPLES * sizeof(int16_t));
-        if (!d->raw_buf) {
-            drflac_close(d->flac);
-            mem_free(d);
-            return NULL;
-        }
-        d->hrir = hrir_create(d->out_rate);
-        if (!d->hrir) {
-            mem_free(d->raw_buf);
-            drflac_close(d->flac);
-            mem_free(d);
-            return NULL;
-        }
+        d->hrir = hrir_create(layout.sample_rate);
+        if (!d->raw_buf || !d->hrir)
+            goto fail;
     }
 
     /*
@@ -388,6 +351,10 @@ FlacDecoder *flac_decoder_open(FlacReadFn read, void *ctx, uint32_t file_size)
      */
     d->flac->seekpointCount = 0;
     return d;
+
+fail:
+    flac_decoder_close(d);
+    return NULL;
 }
 
 void flac_decoder_close(FlacDecoder *d)
@@ -412,18 +379,15 @@ static uint32_t decode(FlacDecoder *d, uint64_t frame, int16_t *out, uint32_t fr
         d->stats.seeks++;
 
     uint32_t got;
-    switch (d->mode) {
-    case MODE_PASSTHROUGH:
-    case MODE_DOWNMIX:
-        if (!seek_input(d, frame)) {
-            d->next_frame = ~(uint64_t)0;
-            return 0;
-        }
-        got = read_input_stereo(d, out, frames);
-        break;
-    default: /* MODE_DECIMATE */
+    if (d->decim > 1) {
         got = decode_decimate(d, frame, out, frames);
-        break;
+    } else if (!seek_input(d, frame)) {
+        d->next_frame = ~(uint64_t)0;
+        return 0;
+    } else if (d->in_channels > 2) {
+        got = read_surround(d, out, frames);
+    } else {
+        got = read_input(d, out, frames);
     }
 
     d->next_frame = frame + got;

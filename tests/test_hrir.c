@@ -94,6 +94,28 @@ static void against_convolution(unsigned channels)
     CHECK(worst < 0.6);                     /* only the rounding */
 }
 
+/* The tables themselves: a left speaker sounds louder, and first, in the left
+ * ear. Returns how many samples later it reaches the right one. */
+static int ear_delay(int speaker)
+{
+    double energy[2] = { 0, 0 }, peak[2] = { 0, 0 };
+    int arrival[2] = { 0, 0 };
+    for (int t = 0; t < HRIR_TAPS; t++) {
+        double ears[2];
+        response(speaker, t, &ears[0], &ears[1]);
+        for (int e = 0; e < 2; e++) {
+            energy[e] += ears[e] * ears[e];
+            if (fabs(ears[e]) > peak[e]) {
+                peak[e] = fabs(ears[e]);
+                arrival[e] = t;
+            }
+        }
+    }
+    CHECK(energy[0] > 2 * energy[1]);
+    CHECK(arrival[0] < arrival[1]);
+    return arrival[1] - arrival[0];
+}
+
 /* The VFPU reads whole groups of 4: each copy must be the same, shifted. */
 static void aligned_copies(Filter f)
 {
@@ -109,6 +131,9 @@ void test_hrir(void)
                                k_hrir_sl_mid, k_hrir_sl_side, k_hrir_bl_mid, k_hrir_bl_side };
     for (unsigned i = 0; i < sizeof(filters) / sizeof(filters[0]); i++)
         aligned_copies(filters[i]);
+    int side_delay = ear_delay(SL);         /* the longest way around the head */
+    CHECK(side_delay > ear_delay(FL));
+    CHECK(side_delay > ear_delay(BL));
     for (unsigned channels = 3; channels <= 8; channels++)
         against_convolution(channels);
 }

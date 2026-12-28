@@ -13,7 +13,6 @@
 #include "cpu_clock.h"
 #include "io_hooks.h"
 #include "kstack.h"
-#include "vfpu_worker.h"
 #include "xmb_patch.h"
 #include "log.h"
 
@@ -68,7 +67,6 @@ int module_stop(SceSize args, void *argp)
 
     /* The VSH never unloads plugins. The hooks are not removed. */
     LOG_I("stopping");
-    vfpu_worker_shutdown();
     log_shutdown();
     return 0;
 }
