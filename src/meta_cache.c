@@ -193,30 +193,65 @@ MetaState meta_cache_get_probe(MetaCache *c, uint64_t hash, uint32_t file_size,
     return (MetaState)s->state;
 }
 
-bool meta_cache_get_full(MetaCache *c, uint64_t hash, uint32_t file_size,
-                         uint32_t mtime, FlacStreamInfo *info_out,
-                         Cover *cover_out, FlacTags *tags_out)
+MetaState meta_cache_lookup_by_hash(MetaCache *c, uint64_t hash,
+                                    uint32_t *file_size_out,
+                                    FlacStreamInfo *info_out,
+                                    MetaFileStat *stat_out)
 {
-    if (!c || hash == 0 || file_size == 0)
-        return false;
+    if (!c || hash == 0)
+        return META_EMPTY;
     MetaCacheSlot *set = set_of(c, hash);
-    int idx = find_matching(set, hash, file_size, mtime);
-    if (idx < 0 || set[idx].state != META_FULL_OK)
-        return false;
-    MetaCacheSlot *s = &set[idx];
-    if (!unpack_tags(c, s, tags_out))
-        return false;
-    touch_lru(set, idx);
-    if (info_out)
-        copy_info_out(s, info_out);
-    if (cover_out)
-        *cover_out = s->cover;
-    return true;
+    for (int i = 0; i < META_CACHE_WAYS; i++) {
+        MetaCacheSlot *s = &set[i];
+        if (s->state != META_EMPTY && s->path_hash == hash) {
+            touch_lru(set, i);
+            if (s->state == META_UNSUPPORTED)
+                return META_UNSUPPORTED;
+            if (file_size_out)
+                *file_size_out = s->file_size;
+            if (info_out)
+                copy_info_out(s, info_out);
+            if (stat_out)
+                *stat_out = s->stat;
+            return (MetaState)s->state;
+        }
+    }
+    return META_EMPTY;
 }
 
-void meta_cache_put_probe(MetaCache *c, uint64_t hash, uint32_t file_size,
-                          uint32_t mtime, bool supported,
-                          const FlacStreamInfo *info)
+bool meta_cache_get_full_by_hash(MetaCache *c, uint64_t hash,
+                                 uint32_t *file_size_out,
+                                 uint32_t *mtime_out,
+                                 FlacStreamInfo *info_out,
+                                 Cover *cover_out, FlacTags *tags_out)
+{
+    if (!c || hash == 0)
+        return false;
+    MetaCacheSlot *set = set_of(c, hash);
+    for (int i = 0; i < META_CACHE_WAYS; i++) {
+        MetaCacheSlot *s = &set[i];
+        if (s->state == META_FULL_OK && s->path_hash == hash) {
+            if (!unpack_tags(c, s, tags_out))
+                return false;
+            touch_lru(set, i);
+            if (file_size_out)
+                *file_size_out = s->file_size;
+            if (mtime_out)
+                *mtime_out = s->mtime;
+            if (info_out)
+                copy_info_out(s, info_out);
+            if (cover_out)
+                *cover_out = s->cover;
+            return true;
+        }
+    }
+    return false;
+}
+
+void meta_cache_put_probe_stat(MetaCache *c, uint64_t hash, uint32_t file_size,
+                               uint32_t mtime, bool supported,
+                               const FlacStreamInfo *info,
+                               const MetaFileStat *stat)
 {
     if (!c || hash == 0 || file_size == 0)
         return;
@@ -224,15 +259,22 @@ void meta_cache_put_probe(MetaCache *c, uint64_t hash, uint32_t file_size,
     int idx = pick_slot(set, hash);
     MetaCacheSlot *s = &set[idx];
 
-    if (s->state == META_FULL_OK && s->path_hash == hash &&
-        s->file_size == file_size &&
-        (mtime == 0 || s->mtime == 0 || s->mtime == mtime)) {
+    bool same = (s->state != META_EMPTY && s->path_hash == hash &&
+                 s->file_size == file_size &&
+                 (mtime == 0 || s->mtime == 0 || s->mtime == mtime));
+
+    if (same && s->state == META_FULL_OK) {
         if (s->mtime == 0 && mtime != 0)
             s->mtime = mtime;
+        if (stat && stat->valid)
+            s->stat = *stat;
         touch_lru(set, idx);
         return;
     }
 
+    MetaFileStat keep_stat = { 0 };
+    if (same)
+        keep_stat = s->stat;
     uint8_t prev_lru = s->state == META_EMPTY ? META_CACHE_WAYS - 1 : s->lru;
     memset(s, 0, sizeof(*s));
     s->path_hash = hash;
@@ -240,6 +282,7 @@ void meta_cache_put_probe(MetaCache *c, uint64_t hash, uint32_t file_size,
     s->mtime = mtime;
     s->lru = prev_lru;
     s->tag_off = META_CACHE_TAG_NONE;
+    s->stat = (stat && stat->valid) ? *stat : keep_stat;
     if (supported && info) {
         s->state = META_PROBE_OK;
         copy_info_in(s, info);
@@ -249,20 +292,30 @@ void meta_cache_put_probe(MetaCache *c, uint64_t hash, uint32_t file_size,
     touch_lru(set, idx);
 }
 
-void meta_cache_put_full(MetaCache *c, uint64_t hash, uint32_t file_size,
-                         uint32_t mtime, const FlacStreamInfo *info,
-                         const Cover *cover, const FlacTags *tags)
+void meta_cache_put_probe(MetaCache *c, uint64_t hash, uint32_t file_size,
+                          uint32_t mtime, bool supported,
+                          const FlacStreamInfo *info)
+{
+    meta_cache_put_probe_stat(c, hash, file_size, mtime, supported, info, NULL);
+}
+
+uint32_t meta_cache_put_full(MetaCache *c, uint64_t hash, uint32_t file_size,
+                             uint32_t mtime, const FlacStreamInfo *info,
+                             const Cover *cover, const FlacTags *tags)
 {
     if (!c || hash == 0 || file_size == 0 || !info)
-        return;
+        return 0;
     MetaCacheSlot *set = set_of(c, hash);
     int idx = pick_slot(set, hash);
     MetaCacheSlot *s = &set[idx];
 
     uint32_t keep_mtime = mtime;
-    if (keep_mtime == 0 && s->state != META_EMPTY &&
-        s->path_hash == hash && s->file_size == file_size)
-        keep_mtime = s->mtime;
+    MetaFileStat keep_stat = { 0 };
+    if (s->state != META_EMPTY && s->path_hash == hash && s->file_size == file_size) {
+        if (keep_mtime == 0)
+            keep_mtime = s->mtime;
+        keep_stat = s->stat;
+    }
     uint8_t prev_lru = s->state == META_EMPTY ? META_CACHE_WAYS - 1 : s->lru;
 
     memset(s, 0, sizeof(*s));
@@ -271,9 +324,11 @@ void meta_cache_put_full(MetaCache *c, uint64_t hash, uint32_t file_size,
     s->mtime = keep_mtime;
     s->state = META_FULL_OK;
     s->lru = prev_lru;
+    s->stat = keep_stat;
     copy_info_in(s, info);
     if (cover)
         s->cover = *cover;
     pack_tags(c, s, tags);
     touch_lru(set, idx);
+    return keep_mtime;
 }

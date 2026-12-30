@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cached in RAM, opening reads headers in a single buffered pass with early
   exit after comments and front cover, and listing reads no longer open the
   FLAC decoder (thanks @Zsdhak1).
+- Faster browsing I/O: cached FLAC files skip redundant `.wav` filesystem
+  probes, serve `getstat` and header-only opens lazily from RAM without
+  opening the backing file, keep a 64 KiB cover read-ahead buffer warm across
+  the XMB's repeated opens (freed on playback), and decouple cover I/O onto
+  its own lock so track titles do not stall behind cover reads (thanks
+  @Zsdhak1).
 
 ## [2.0.0] - 2026-12-28
 

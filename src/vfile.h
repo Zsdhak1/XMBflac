@@ -2,8 +2,9 @@
 /*
  * XMBflac - virtual WAV files.
  *
- * A virtual file is backed by an open FLAC file, and its fd is that file's
- * kernel fd. It serves the WAV header followed by the decoded audio.
+ * Each open virtual file gets a synthetic handle (VFD_BASE); the backing FLAC
+ * file is opened lazily when cover bytes or PCM audio are read. It serves the
+ * WAV header, cover slot, and decoded PCM audio.
  *
  * Every function may be called from any thread, on behalf of user or kernel
  * callers. Buffers passed in must already be validated for the caller.
@@ -11,6 +12,7 @@
 #ifndef XMBFLAC_VFILE_H
 #define XMBFLAC_VFILE_H
 
+#include <pspiofilemgr.h>
 #include <psptypes.h>
 #include <stdbool.h>
 
@@ -20,13 +22,18 @@
 /* `io` must stay valid; its entries may change (see io_funcs.h). */
 int vfile_init(const IoFuncs *io);
 
-/* Layout of the virtual WAV for a FLAC file, without keeping it open, and
- * its STREAMINFO in `info` (may be NULL). Uses the directory entry's size
- * and packed mtime to look up and populate the in-RAM cache (pass 0 when
- * unknown). Returns 0, or a negative value if the file is not a FLAC we
- * can serve. */
-int vfile_probe_stat(const char *flac_path, u32 file_size, u32 mtime,
-                     WavLayout *layout, FlacStreamInfo *info);
+/* Probes a FLAC file using its directory entry's size, mtime, and SceIoStat,
+ * populating the in-RAM cache so getstat() and open() can skip disk I/O.
+ * Returns 0, or a negative value if the file is not a FLAC we can serve. */
+int vfile_probe_dirent(const char *flac_path, const SceIoStat *st,
+                       WavLayout *layout, FlacStreamInfo *info);
+
+/* Answers getstat() from RAM when the FLAC's stream info and stat are cached. */
+bool vfile_cached_stat(const char *flac_path, SceIoStat *stat_out);
+
+/* Whether `flac_path` has a supported cached entry (lets hk_open skip probing
+ * for a nonexistent .wav file). */
+bool vfile_has_cached(const char *flac_path);
 
 /* Opens a FLAC file as a virtual WAV. Returns its fd or a negative error. */
 SceUID vfile_open(const char *flac_path);
