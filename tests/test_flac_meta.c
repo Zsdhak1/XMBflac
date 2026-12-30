@@ -274,6 +274,43 @@ static void pictures(void)
     CHECK_EQ(pic.type, 4);
 }
 
+static void early_exit(void)
+{
+    FlacFixture f;
+    FlacStreamInfo info;
+    FlacTags t;
+    FlacPicture pic;
+    uint8_t body[4096], pad[5000] = { 0 }, window[4096];
+    static const char *const c[] = { "TITLE=Fast", NULL };
+
+    fixture_build(&f, 44100, 2, 16, 1000, 0, 0);
+    fixture_add_block(&f, PICTURE_TYPE, body, picture_block(body, 3, "image/jpeg", 100));
+    fixture_add_block(&f, VORBIS_TYPE, body, vorbis_comment(body, c));
+    fixture_add_block(&f, PADDING_TYPE, pad, sizeof(pad));
+
+    CHECK_EQ(flac_read_streaminfo(fixture_read, &f, &info), FLAC_OK);
+    f.reads = 0;
+    CHECK_EQ(flac_read_metadata(fixture_read, &f, &info, window, sizeof(window), &t, &pic),
+             FLAC_OK);
+    CHECK_STR(t.value[FLAC_TAG_TITLE], "Fast");
+    CHECK_EQ(pic.length, 100);
+    CHECK_EQ(pic.type, 3);
+    /* Only the initial 4 KiB window read runs; the trailing padding is skipped. */
+    CHECK_EQ(f.reads, 1);
+
+    /* With picture == NULL, stop right after VORBIS_COMMENT even before a PICTURE. */
+    fixture_build(&f, 44100, 2, 16, 1000, 0, 0);
+    fixture_add_block(&f, VORBIS_TYPE, body, vorbis_comment(body, c));
+    fixture_add_block(&f, PADDING_TYPE, pad, 5000);
+    fixture_add_block(&f, PICTURE_TYPE, body, picture_block(body, 3, "image/jpeg", 100));
+    CHECK_EQ(flac_read_streaminfo(fixture_read, &f, &info), FLAC_OK);
+    f.reads = 0;
+    CHECK_EQ(flac_read_metadata(fixture_read, &f, &info, window, sizeof(window), &t, NULL),
+             FLAC_OK);
+    CHECK_STR(t.value[FLAC_TAG_TITLE], "Fast");
+    CHECK_EQ(f.reads, 1);
+}
+
 void test_flac_meta(void)
 {
     plain();
@@ -286,4 +323,5 @@ void test_flac_meta(void)
     tags_values();
     tags_damaged();
     pictures();
+    early_exit();
 }

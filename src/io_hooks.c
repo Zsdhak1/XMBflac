@@ -22,6 +22,7 @@
 #include "io_hooks.h"
 #include "kernel_util.h"
 #include "log.h"
+#include "meta_cache.h"
 #include "path.h"
 #include "rco_icon.h"
 #include "sysctrl.h"
@@ -134,6 +135,18 @@ static void rename_private(SceIoDirent *entry)
         name_flac_to_wav(p->long_name);
 }
 
+static u32 stat_size_u32(SceOff size)
+{
+    return (size > 0 && size <= 0xFFFFFFFFLL) ? (u32)size : 0;
+}
+
+static u32 pack_stat_mtime(const ScePspDateTime *t)
+{
+    return meta_cache_pack_time(t->year, (uint8_t)t->month, (uint8_t)t->day,
+                                (uint8_t)t->hour, (uint8_t)t->minute,
+                                (uint8_t)t->second);
+}
+
 static int hk_dread(SceUID fd, SceIoDirent *entry)
 {
     int ret = g_io.dread(fd, entry);
@@ -148,7 +161,9 @@ static int hk_dread(SceUID fd, SceIoDirent *entry)
     WavLayout layout;
     FlacStreamInfo info;
     if (!dir || !path_join(dir->path, entry->d_name, path, sizeof(path)) ||
-        vfile_probe(path, &layout, &info) != 0)
+        vfile_probe_stat(path, stat_size_u32(entry->d_stat.st_size),
+                         pack_stat_mtime(&entry->d_stat.sce_st_mtime),
+                         &layout, &info) != 0)
         return ret;
 
     entry->d_stat.st_size = layout.file_size;
@@ -173,7 +188,9 @@ static int hk_getstat(const char *path, SceIoStat *stat)
     u32 k1 = k1_enter_kernel();
     int r = g_io.getstat(flac, &st);
     k1_restore(k1);
-    if (r < 0 || vfile_probe(flac, &layout, NULL) != 0)
+    if (r < 0 ||
+        vfile_probe_stat(flac, stat_size_u32(st.st_size),
+                         pack_stat_mtime(&st.sce_st_mtime), &layout, NULL) != 0)
         return ret;
 
     st.st_size = layout.file_size;

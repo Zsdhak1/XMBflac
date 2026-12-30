@@ -279,6 +279,7 @@ FlacStatus flac_read_metadata(FlacReadFn read, void *ctx, const FlacStreamInfo *
                               FlacPicture *picture)
 {
     Window w = { read, ctx, window, window_size, 0, 0 };
+    bool want_picture = picture != NULL;
     FlacPicture unused;
     if (!picture)
         picture = &unused;
@@ -305,7 +306,8 @@ FlacStatus flac_read_metadata(FlacReadFn read, void *ctx, const FlacStreamInfo *
         } else if (type == PICTURE_TYPE) {
             parse_picture(&w, p, p + len, picture);
         }
-        if (last)
+        if (last || (have_comments && (!want_picture ||
+            (picture->length > 0 && picture->type == FRONT_COVER))))
             break;
         p += len;
     }

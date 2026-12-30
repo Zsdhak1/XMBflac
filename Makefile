@@ -43,7 +43,7 @@ DIST   := build/dist
 # ------------------------------------------------------------------ sources
 
 SRCS_common  := src/main.c src/io_hooks.c src/vfile.c src/cpu_clock.c src/hook.c src/kstack.c \
-                src/mem.c src/flac_meta.c src/flac_decoder.c src/drflac_impl.c \
+                src/mem.c src/meta_cache.c src/flac_meta.c src/flac_decoder.c src/drflac_impl.c \
                 src/hrir.c src/vfpu_worker.c \
                 src/wav.c src/path.c src/jpeg.c src/cover.c src/xmb_patch.c src/xmb_cover.c \
                 src/xmb_tramp.c src/xmb_codec.c src/xmb_utf8.c src/flac_names.c \
