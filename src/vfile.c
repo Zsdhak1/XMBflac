@@ -29,6 +29,7 @@
 #include "cpu_clock.h"
 #include "flac_decoder.h"
 #include "flac_meta.h"
+#include "jpeg_thumb.h"
 #include "kernel_util.h"
 #include "kstack.h"
 #include "log.h"
@@ -77,6 +78,7 @@ typedef struct {
     FdReader reader;                /* the decoder's I/O context */
     FlacDecoder *decoder;           /* NULL until the first audio read */
     bool decoder_failed;
+    bool read_wav_header;           /* true once pos < WAV_COVER_OFFSET is read */
     u32 next_offset;                /* PCM offset where the last read ended */
     int clock_floor_mhz;            /* the CPU clock it needs */
     u32 reads, read_us, max_read_us;
@@ -98,6 +100,19 @@ static struct {
     u8 *data;
 } g_ahead;
 
+typedef struct {
+    u64 path_hash;
+    u32 file_size;
+    u32 mtime;
+    u32 pixel_len;
+    u8 pixels[JPEG_THUMB_PIXEL_MAX];
+    JpegThumbWork work;
+} ThumbScratch;
+
+/* Single active-track decoded 64x64 BMP thumbnail + decoder scratchpad.
+ * Allocated lazily while browsing and freed once playback starts. */
+static ThumbScratch *g_thumb;
+
 /* ----------------------------------------------------------------- lock */
 
 /* Kernel semaphores reject callers with a user k1, hence the k1 switch. */
@@ -115,8 +130,8 @@ static void unlock(void)
     k1_restore(k1);
 }
 
-/* Separate semaphore for g_ahead so cover Memory Stick I/O never stalls
- * metadata/title lookups on g_lock.
+/* Separate semaphore for g_ahead and g_thumb so cover Memory Stick I/O and
+ * thumbnail decoding never stall metadata/title lookups on g_lock.
  * Lock order (never inverted): g_lock -> g_cover_lock. */
 static void cover_lock(void)
 {
@@ -300,6 +315,8 @@ static int probe_stat_impl(const char *flac_path, u32 file_size, u32 mtime,
             cover_lock();
             if (g_ahead.path_hash == hash)
                 g_ahead.path_hash = 0;
+            if (g_thumb && g_thumb->path_hash == hash)
+                g_thumb->path_hash = 0;
             cover_unlock();
         }
         if (ret == 0 && info)
@@ -570,6 +587,7 @@ SceUID vfile_open(const char *flac_path)
             v->pos = 0;
             v->decoder = NULL;
             v->decoder_failed = false;
+            v->read_wav_header = false;
             v->next_offset = 0;
             v->reads = v->read_us = v->max_read_us = 0;
             SceUID vfd = next_vfd(idx);
@@ -625,6 +643,7 @@ SceUID vfile_open(const char *flac_path)
     v->pos = 0;
     v->decoder = NULL;
     v->decoder_failed = false;
+    v->read_wav_header = false;
     v->next_offset = 0;
     v->reads = v->read_us = v->max_read_us = 0;
     lock();
@@ -690,7 +709,7 @@ static void update_clock_floor(void)
         cpu_clock_release();            /* playback is over */
 }
 
-/* Releases the cover read-ahead buffer once playback begins.
+/* Releases the cover read-ahead and thumbnail buffers once playback begins.
  * Safe to call under g_lock (respects g_lock -> g_cover_lock order), k1 = 0. */
 static void read_ahead_free(void)
 {
@@ -703,6 +722,10 @@ static void read_ahead_free(void)
         g_ahead.mtime = 0;
         g_ahead.offset = 0;
         g_ahead.length = 0;
+    }
+    if (g_thumb) {
+        mem_free(g_thumb);
+        g_thumb = NULL;
     }
     cover_unlock();
 }
@@ -774,8 +797,8 @@ static void read_pcm(VFile *v, u8 *dst, u32 offset, u32 len)
 _Static_assert(WAV_COVER_OFFSET + COVER_LEAD == 0x4000, "cover lead");
 
 /* Snapshot of a VFile's cover metadata guarded by g_cover_lock so cover I/O
- * runs on kstack_run() without holding g_lock or placing a 256-byte path
- * buffer on the caller's small syscall kernel stack. */
+ * and thumbnail decoding run on kstack_run() without holding g_lock or placing
+ * a 256-byte path buffer on the caller's small syscall kernel stack. */
 typedef struct {
     u64 path_hash;
     u32 flac_size;
@@ -850,12 +873,79 @@ static int cover_read_ahead(void *ctx, uint32_t offset, void *buf, uint32_t len)
     return (int)done;
 }
 
+/* g_cover_lock held (g_lock NOT held), k1 = 0. Ensures g_thumb holds decoded
+ * 64x64 BGR24 pixels for `req`. */
+static const u8 *ensure_thumb_pixels(CoverReq *req, u32 *pixel_len_out)
+{
+    if (!g_thumb) {
+        g_thumb = mem_alloc(sizeof(*g_thumb));
+        if (!g_thumb) {
+            *pixel_len_out = 0;
+            return NULL;
+        }
+        g_thumb->path_hash = 0;
+        g_thumb->file_size = 0;
+        g_thumb->mtime = 0;
+        g_thumb->pixel_len = 0;
+    }
+    if (g_thumb->path_hash != req->path_hash ||
+        g_thumb->file_size != req->flac_size ||
+        g_thumb->mtime != req->mtime) {
+        u16 tw = 0, th = 0;
+        u32 t0 = sceKernelGetSystemTimeLow();
+        bool ok;
+        /* Warm g_ahead first so <=64 KiB covers decode directly from RAM with
+         * zero per-chunk copies or callbacks. */
+        if (req->cover.offset + req->cover.length <= READ_AHEAD_SIZE) {
+            u8 probe_b;
+            cover_read_ahead(req, req->cover.offset, &probe_b, 1);
+        }
+        if (g_ahead.data &&
+            g_ahead.path_hash == req->path_hash &&
+            g_ahead.file_size == req->flac_size &&
+            g_ahead.mtime == req->mtime &&
+            req->cover.offset >= g_ahead.offset &&
+            req->cover.offset - g_ahead.offset + req->cover.length <= g_ahead.length) {
+            const u8 *src = g_ahead.data + (req->cover.offset - g_ahead.offset);
+            ok = jpeg_thumb_decode_mem_bgr(src, req->cover.length,
+                                           &g_thumb->work, g_thumb->pixels, &tw, &th);
+        } else {
+            ok = jpeg_thumb_decode_bgr(cover_read_ahead, req, req->cover.offset,
+                                       req->cover.length, &g_thumb->work,
+                                       g_thumb->pixels, &tw, &th);
+        }
+        u32 us = sceKernelGetSystemTimeLow() - t0;
+        if (ok) {
+            g_thumb->pixel_len = jpeg_thumb_pixel_bytes(tw, th);
+            LOG_D("thumb %ux%u -> %ux%u (%u B) in %u us", (unsigned)req->cover.width,
+                  (unsigned)req->cover.height, (unsigned)tw, (unsigned)th,
+                  (unsigned)g_thumb->pixel_len, (unsigned)us);
+        } else {
+            jpeg_thumb_dims(req->cover.width, req->cover.height, &tw, &th);
+            g_thumb->pixel_len = jpeg_thumb_pixel_bytes(tw, th);
+            memset(g_thumb->pixels, 0, g_thumb->pixel_len);
+            LOG_W("thumb decode failed for %s (%u us)", req->path, (unsigned)us);
+        }
+        g_thumb->path_hash = req->path_hash;
+        g_thumb->file_size = req->flac_size;
+        g_thumb->mtime = req->mtime;
+    }
+    *pixel_len_out = g_thumb->pixel_len;
+    return g_thumb->pixels;
+}
+
 /* On the extended stack, g_cover_lock held (g_lock NOT required), k1 = 0. */
 static int cover_slot_job(void *arg)
 {
     CoverJob *job = arg;
     CoverReq *req = job->req;
-    cover_read(&req->cover, job->cpos, job->dst, job->len, cover_read_ahead, req);
+    if (req->cover.fast_thumb) {
+        u32 plen = 0;
+        const u8 *pix = ensure_thumb_pixels(req, &plen);
+        cover_read_bmp(&req->cover, job->cpos, job->dst, job->len, pix, plen);
+    } else {
+        cover_read(&req->cover, job->cpos, job->dst, job->len, cover_read_ahead, req);
+    }
     if (req->tmp_fd >= 0) {
         g_io->close(req->tmp_fd);
         req->tmp_fd = -1;
@@ -880,6 +970,7 @@ static u32 read_region(VFile *v, u32 pos, u8 *dst, u32 len, bool allow_decode)
 {
     u32 n;
     if (pos < WAV_COVER_OFFSET) {
+        v->read_wav_header = true;
         n = WAV_COVER_OFFSET - pos;
         n = n < len ? n : len;
         memcpy(dst, v->header + pos, n);
@@ -887,7 +978,12 @@ static u32 read_region(VFile *v, u32 pos, u8 *dst, u32 len, bool allow_decode)
         n = WAV_DATA_HEADER_OFFSET - pos;
         n = n < len ? n : len;
         u32 cpos = pos - WAV_COVER_OFFSET;
-        if (cpos + n <= COVER_LEAD) {
+        if (v->cover.fast_thumb && v->read_wav_header) {
+            /* The WAV parser reads from pos 0 and skips past the JUNK chunk. */
+            memset(dst, 0, n);
+        } else if (v->cover.fast_thumb && cpos + n <= JPEG_THUMB_BMP_HDR) {
+            cover_read_bmp(&v->cover, cpos, dst, n, NULL, 0);
+        } else if (!v->cover.fast_thumb && cpos + n <= COVER_LEAD) {
             cover_read(&v->cover, cpos, dst, n, NULL, NULL);
         } else {
             /* Fallback for rare reads spanning into the cover payload. */
@@ -927,14 +1023,21 @@ int vfile_read(SceUID fd, void *buf, u32 len)
     if (total > len)
         total = len;
 
-    /* Fast decoupled path for cover-slot reads: lead-only reads need neither
-     * lock nor kstack; payload reads copy into g_cover_req under g_cover_lock,
-     * release g_lock immediately so metadata/title reads never stall on cover
-     * I/O, and run on the 16 KiB extended kernel stack. */
-    if (total > 0 &&
+    /* Fast decoupled path for cover-slot reads (Open #2..#5): header-only reads
+     * need neither lock nor kstack; payload reads copy into g_cover_req under
+     * g_cover_lock, release g_lock immediately so metadata/title reads never
+     * stall on covers, and decode on the 16 KiB extended kernel stack. */
+    if (total > 0 && !v->read_wav_header &&
         pos >= WAV_COVER_OFFSET && pos + total <= WAV_DATA_HEADER_OFFSET) {
         u32 cpos = pos - WAV_COVER_OFFSET;
-        if (cpos + total <= COVER_LEAD) {
+        if (v->cover.fast_thumb && cpos + total <= JPEG_THUMB_BMP_HDR) {
+            Cover cov = v->cover;
+            v->pos = pos + total;
+            unlock();
+            cover_read_bmp(&cov, cpos, buf, total, NULL, 0);
+            return (int)total;
+        }
+        if (!v->cover.fast_thumb && cpos + total <= COVER_LEAD) {
             Cover cov = v->cover;
             v->pos = pos + total;
             unlock();

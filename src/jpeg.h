@@ -14,6 +14,7 @@ typedef struct {
     uint16_t width;
     uint16_t height;
     bool huffman_dct;               /* SOF0-2: baseline, extended or progressive */
+    bool fast_thumb;                /* 8-bit SOF0 suitable for jpeg_thumb_decode_bgr */
 } JpegInfo;
 
 /*

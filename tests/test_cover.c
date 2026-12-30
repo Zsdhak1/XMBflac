@@ -6,6 +6,7 @@
 
 #include "cover.h"
 #include "jpeg.h"
+#include "jpeg_thumb.h"
 #include "test.h"
 
 typedef struct {
@@ -141,9 +142,129 @@ static void slot(void)
         CHECK_EQ(b[i], 0);
 }
 
+static void thumb_helpers(void)
+{
+    uint16_t w = 0, h = 0;
+    jpeg_thumb_dims(300, 300, &w, &h);
+    CHECK_EQ(w, 64);
+    CHECK_EQ(h, 64);
+
+    jpeg_thumb_dims(300, 150, &w, &h);
+    CHECK_EQ(w, 64);
+    CHECK_EQ(h, 32);
+
+    jpeg_thumb_dims(150, 300, &w, &h);
+    CHECK_EQ(w, 32);
+    CHECK_EQ(h, 64);
+
+    jpeg_thumb_dims(60, 40, &w, &h);
+    CHECK_EQ(w, 60);
+    CHECK_EQ(h, 40);
+
+    CHECK_EQ(jpeg_thumb_row_stride(64), 192u);
+    CHECK_EQ(jpeg_thumb_row_stride(63), 192u);      /* 189 rounded up to 4 */
+    CHECK_EQ(jpeg_thumb_row_stride(61), 184u);      /* 183 rounded up to 4 */
+
+    uint8_t hdr[JPEG_THUMB_BMP_HDR];
+    jpeg_thumb_write_bmp_header(64, 64, JPEG_THUMB_BMP_HDR, hdr);
+    CHECK(hdr[0] == 'B' && hdr[1] == 'M');
+    uint32_t bf_off = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) |
+                      ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
+    uint32_t bi_w = (uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) |
+                    ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24);
+    uint32_t bi_h = (uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) |
+                    ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24);
+    CHECK_EQ(bf_off, JPEG_THUMB_BMP_HDR);
+    CHECK_EQ(bi_w, 64u);
+    CHECK_EQ(bi_h, 64u);
+
+    Cover c = { .offset = 100, .length = 5000, .width = 300, .height = 300, .fast_thumb = 1 };
+    uint8_t pix[16];
+    for (int i = 0; i < 16; i++)
+        pix[i] = (uint8_t)(0x40 + i);
+    uint8_t out[JPEG_THUMB_BMP_HDR + 32];
+    cover_read_bmp(&c, 0, out, sizeof(out), pix, sizeof(pix));
+    CHECK(memcmp(out, hdr, JPEG_THUMB_BMP_HDR) == 0);
+    CHECK(memcmp(out + JPEG_THUMB_BMP_HDR, pix, sizeof(pix)) == 0);
+    for (uint32_t i = JPEG_THUMB_BMP_HDR + sizeof(pix); i < sizeof(out); i++)
+        CHECK_EQ(out[i], 0);
+}
+
+static void probe_fast_thumb_guards(void)
+{
+    /* Standard 3-comp 4:2:0 SOF0 + DHT + interleaved SOS -> fast_thumb = true. */
+    uint8_t good[] = {
+        0xFF, 0xD8,
+        0xFF, 0xC0, 0, 17, 8, 1, 0x2C, 1, 0x2C, 3,
+            1, 0x22, 0,  2, 0x11, 1,  3, 0x11, 1,
+        0xFF, 0xC4, 0, 4, 0, 0,
+        0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0,
+        0x00, 0xFF, 0xD9,
+    };
+    Mem m = { good, sizeof(good) };
+    JpegInfo info;
+    CHECK(jpeg_probe(mem_read, &m, 0, m.size, &info));
+    CHECK_EQ(info.width, 300);
+    CHECK(info.huffman_dct);
+    CHECK(info.fast_thumb);
+
+    /* Missing DHT -> still valid JPEG, but fast_thumb must stay false. */
+    uint8_t no_dht[] = {
+        0xFF, 0xD8,
+        0xFF, 0xC0, 0, 17, 8, 1, 0x2C, 1, 0x2C, 3,
+            1, 0x22, 0,  2, 0x11, 1,  3, 0x11, 1,
+        0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0,
+        0x00, 0xFF, 0xD9,
+    };
+    m = (Mem){ no_dht, sizeof(no_dht) };
+    CHECK(jpeg_probe(mem_read, &m, 0, m.size, &info));
+    CHECK(info.huffman_dct);
+    CHECK(!info.fast_thumb);
+
+    /* Non-standard component IDs ('R','G','B') -> reject fast_thumb. */
+    uint8_t rgb_ids[sizeof(good)];
+    memcpy(rgb_ids, good, sizeof(good));
+    rgb_ids[12] = 'R'; rgb_ids[15] = 'G'; rgb_ids[18] = 'B';
+    m = (Mem){ rgb_ids, sizeof(rgb_ids) };
+    CHECK(jpeg_probe(mem_read, &m, 0, m.size, &info));
+    CHECK(info.huffman_dct);
+    CHECK(!info.fast_thumb);
+
+    /* Non-interleaved single-component SOS (Ns=1 for Nf=3) -> reject fast_thumb. */
+    uint8_t multi_scan[] = {
+        0xFF, 0xD8,
+        0xFF, 0xC0, 0, 17, 8, 1, 0x2C, 1, 0x2C, 3,
+            1, 0x22, 0,  2, 0x11, 1,  3, 0x11, 1,
+        0xFF, 0xC4, 0, 4, 0, 0,
+        0xFF, 0xDA, 0, 8, 1, 1, 0x00, 0, 63, 0,
+        0x00, 0xFF, 0xD9,
+    };
+    m = (Mem){ multi_scan, sizeof(multi_scan) };
+    CHECK(jpeg_probe(mem_read, &m, 0, m.size, &info));
+    CHECK(info.huffman_dct);
+    CHECK(!info.fast_thumb);
+
+    /* Adobe APP14 transform=0 (RGB, not YCbCr) -> reject fast_thumb. */
+    uint8_t adobe_rgb[] = {
+        0xFF, 0xD8,
+        0xFF, 0xEE, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0,
+        0xFF, 0xC0, 0, 17, 8, 1, 0x2C, 1, 0x2C, 3,
+            1, 0x11, 0,  2, 0x11, 1,  3, 0x11, 1,
+        0xFF, 0xC4, 0, 4, 0, 0,
+        0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0,
+        0x00, 0xFF, 0xD9,
+    };
+    m = (Mem){ adobe_rgb, sizeof(adobe_rgb) };
+    CHECK(jpeg_probe(mem_read, &m, 0, m.size, &info));
+    CHECK(info.huffman_dct);
+    CHECK(!info.fast_thumb);
+}
+
 void test_cover(void)
 {
     probe();
     prepare();
     slot();
+    thumb_helpers();
+    probe_fast_thumb_guards();
 }

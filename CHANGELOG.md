@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the XMB's repeated opens (freed on playback), and decouple cover I/O onto
   its own lock so track titles do not stall behind cover reads (thanks
   @Zsdhak1).
+- Faster track cover thumbnails while scrolling: standard baseline JPEG
+  covers are decoded on the fly in the DCT domain (1/2, 1/4, or 1/8 scale)
+  and served to the XMB as compact 64x64 24-bit BMPs (matching the XMB's own
+  64x64 thumbnail target), with non-standard or progressive JPEGs falling
+  back unchanged to the XMB's decoder (thanks @Zsdhak1).
 
 ## [2.0.0] - 2026-12-28
 

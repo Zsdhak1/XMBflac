@@ -45,7 +45,7 @@ DIST   := build/dist
 SRCS_common  := src/main.c src/io_hooks.c src/vfile.c src/cpu_clock.c src/hook.c src/kstack.c \
                 src/mem.c src/meta_cache.c src/flac_meta.c src/flac_decoder.c src/drflac_impl.c \
                 src/hrir.c src/vfpu_worker.c \
-                src/wav.c src/path.c src/jpeg.c src/cover.c src/xmb_patch.c src/xmb_cover.c \
+                src/wav.c src/path.c src/jpeg.c src/jpeg_thumb.c src/cover.c src/xmb_patch.c src/xmb_cover.c \
                 src/xmb_tramp.c src/xmb_codec.c src/xmb_utf8.c src/flac_names.c \
                 src/rco_icon.c src/flac_icon_data.c
 SRCS_debug   := src/log.c
@@ -78,6 +78,7 @@ CFLAGS := -std=gnu11 -Os -g -G0 -fno-pic -mno-check-zero-division \
 $(BUILD)/drflac_impl.o: CFLAGS += -O2
 $(BUILD)/flac_decoder.o: CFLAGS += -O3
 $(BUILD)/hrir.o: CFLAGS += -O3
+$(BUILD)/jpeg_thumb.o: CFLAGS += -O3
 
 # Kernel module: no newlib. The C runtime functions (memcpy, prnt...) come
 # from SysclibForKernel through libpspkernel; libgcc provides 64-bit helpers.

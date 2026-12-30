@@ -23,6 +23,8 @@
 #include "flac_decoder.h"
 #include "flac_meta.h"
 #include "hrir.h"
+#include "jpeg.h"
+#include "jpeg_thumb.h"
 #include "test.h"
 #include "wav.h"
 
@@ -619,6 +621,93 @@ static void check_cover(const char *dir)
     CHECK_STR(a, b);
 }
 
+/* End-to-end jpeg_thumb verification across 1/2, 1/4, and 1/8 DCT scales,
+ * non-square dimensions, and truncated input under ASan/UBSan. */
+static void check_jpeg_thumb(const char *dir)
+{
+    static const struct {
+        const char *name;
+        uint16_t w, h;
+        uint16_t exp_w, exp_h;
+    } cases[] = {
+        { "128x128",   128,  128, 64, 64 },
+        { "300x300",   300,  300, 64, 64 },
+        { "300x150",   300,  150, 64, 32 },
+        { "1500x1500", 1500, 1500, 64, 64 },
+    };
+    /* Ground-truth 4-quadrant RGB colors: TL=Red, TR=Green, BL=Blue, BR=Yellow. */
+    static const uint8_t want_rgb[4][3] = {
+        { 240, 20, 20 }, { 20, 220, 30 }, { 25, 40, 235 }, { 240, 230, 20 },
+    };
+
+    JpegThumbWork *work = malloc(sizeof(*work));
+    uint8_t *pix_mem = malloc(JPEG_THUMB_PIXEL_MAX);
+    uint8_t *pix_cb = malloc(JPEG_THUMB_PIXEL_MAX);
+    CHECK(work && pix_mem && pix_cb);
+
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        char ppm[512], jpg[512], cmd[1200];
+        snprintf(ppm, sizeof(ppm), "%s/jt_%s.ppm", dir, cases[c].name);
+        snprintf(jpg, sizeof(jpg), "%s/jt_%s.jpg", dir, cases[c].name);
+
+        FILE *f = fopen(ppm, "wb");
+        CHECK(f != NULL);
+        fprintf(f, "P6\n%u %u\n255\n", cases[c].w, cases[c].h);
+        for (uint16_t y = 0; y < cases[c].h; y++) {
+            for (uint16_t x = 0; x < cases[c].w; x++) {
+                int q = (y >= cases[c].h / 2 ? 2 : 0) + (x >= cases[c].w / 2 ? 1 : 0);
+                fwrite(want_rgb[q], 1, 3, f);
+            }
+        }
+        fclose(f);
+
+        snprintf(cmd, sizeof(cmd),
+                 "ffmpeg -v error -y -i '%s' -pix_fmt yuvj420p -q:v 3 '%s'", ppm, jpg);
+        CHECK_EQ(system(cmd), 0);
+        Buffer img = load(jpg);
+        CHECK(img.size > 0);
+
+        JpegInfo ji;
+        CHECK(jpeg_probe(memory_read, &img, 0, img.size, &ji));
+        CHECK(ji.fast_thumb);
+
+        uint16_t ow1 = 0, oh1 = 0, ow2 = 0, oh2 = 0;
+        CHECK(jpeg_thumb_decode_mem_bgr(img.data, img.size, work, pix_mem, &ow1, &oh1));
+        CHECK(jpeg_thumb_decode_bgr(memory_read, &img, 0, img.size, work, pix_cb, &ow2, &oh2));
+        CHECK_EQ(ow1, cases[c].exp_w);
+        CHECK_EQ(oh1, cases[c].exp_h);
+        CHECK_EQ(ow2, ow1);
+        CHECK_EQ(oh2, oh1);
+        uint32_t nb = jpeg_thumb_pixel_bytes(ow1, oh1);
+        CHECK(memcmp(pix_mem, pix_cb, nb) == 0);
+
+        /* Verify quadrant center colors in bottom-up BGR24 output. */
+        uint32_t stride = jpeg_thumb_row_stride(ow1);
+        uint16_t qx[4] = { ow1 / 4, (uint16_t)(ow1 * 3 / 4), ow1 / 4, (uint16_t)(ow1 * 3 / 4) };
+        uint16_t qy[4] = { oh1 / 4, oh1 / 4, (uint16_t)(oh1 * 3 / 4), (uint16_t)(oh1 * 3 / 4) };
+        for (int q = 0; q < 4; q++) {
+            const uint8_t *p = pix_mem + (uint32_t)(oh1 - 1 - qy[q]) * stride + (uint32_t)qx[q] * 3;
+            int dr = (int)p[2] - want_rgb[q][0];
+            int dg = (int)p[1] - want_rgb[q][1];
+            int db = (int)p[0] - want_rgb[q][2];
+            CHECK(dr >= -10 && dr <= 10);
+            CHECK(dg >= -10 && dg <= 10);
+            CHECK(db >= -10 && db <= 10);
+        }
+
+        /* Truncated scan must not crash or read out of bounds. */
+        if (c == 1 && img.size > 200)
+            (void)jpeg_thumb_decode_mem_bgr(img.data, img.size / 2, work, pix_mem, &ow1, &oh1);
+
+        free(img.data);
+    }
+
+    printf("thumb: 1/2, 1/4, 1/8 and non-square JPEG->BMP verified\n");
+    free(work);
+    free(pix_mem);
+    free(pix_cb);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -642,6 +731,7 @@ int main(int argc, char **argv)
     check_constant(argv[1], 96000);
     check_constant(argv[1], 192000);
     check_cover(argv[1]);
+    check_jpeg_thumb(argv[1]);
 
     if (g_test_failures) {
         fprintf(stderr, "%d check(s) failed\n", g_test_failures);

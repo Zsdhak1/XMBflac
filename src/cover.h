@@ -32,6 +32,7 @@ typedef struct {
     uint32_t offset;                /* of the JPEG in the FLAC file */
     uint32_t length;                /* 0: no cover */
     uint16_t width, height;
+    uint8_t fast_thumb;             /* 1: serve as 64x64 24-bit BMP via jpeg_thumb */
 } Cover;
 
 /*
@@ -50,5 +51,14 @@ bool cover_prepare(FlacReadFn read, void *ctx, const FlacPicture *picture,
  */
 void cover_read(const Cover *cover, uint32_t pos, uint8_t *dst, uint32_t len,
                 FlacReadFn read, void *ctx);
+
+/*
+ * Fills `dst` with bytes [pos, pos + len) of a compact fast-thumb BMP slot:
+ * a 54-byte 24-bit BMP header at offset 0 (bfOffBits = 54, as scePaf's BMP
+ * loader ignores larger pixel offsets), `pixels[0..pixel_len)` immediately at
+ * offset 54, and trailing zeros. `pixels` may be NULL when pos + len <= 54.
+ */
+void cover_read_bmp(const Cover *cover, uint32_t pos, uint8_t *dst, uint32_t len,
+                    const uint8_t *pixels, uint32_t pixel_len);
 
 #endif /* XMBFLAC_COVER_H */

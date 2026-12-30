@@ -11,7 +11,7 @@ SRCDIR  := ../src
 UNIT_SRCS := test_main.c test_path.c test_flac_meta.c test_meta_cache.c test_wav.c test_cover.c \
              test_xmb.c test_clock.c test_hrir.c mips_sim.c host_mem.c $(SRCDIR)/path.c \
              $(SRCDIR)/meta_cache.c $(SRCDIR)/flac_meta.c $(SRCDIR)/wav.c \
-             $(SRCDIR)/cpu_clock.c $(SRCDIR)/jpeg.c $(SRCDIR)/cover.c $(SRCDIR)/xmb_tramp.c \
+             $(SRCDIR)/cpu_clock.c $(SRCDIR)/jpeg.c $(SRCDIR)/jpeg_thumb.c $(SRCDIR)/cover.c $(SRCDIR)/xmb_tramp.c \
              $(SRCDIR)/flac_names.c $(SRCDIR)/rco_icon.c $(SRCDIR)/flac_icon_data.c \
              $(SRCDIR)/hrir.c $(SRCDIR)/vfpu_worker.c
 
@@ -19,7 +19,7 @@ UNIT_SRCS := test_main.c test_path.c test_flac_meta.c test_meta_cache.c test_wav
 DECODER_SRCS := test_decoder.c host_mem.c $(SRCDIR)/flac_decoder.c \
                 $(SRCDIR)/drflac_impl.c $(SRCDIR)/hrir.c $(SRCDIR)/vfpu_worker.c \
                 $(SRCDIR)/flac_meta.c $(SRCDIR)/wav.c \
-                $(SRCDIR)/cover.c $(SRCDIR)/jpeg.c
+                $(SRCDIR)/cover.c $(SRCDIR)/jpeg.c $(SRCDIR)/jpeg_thumb.c
 
 CFLAGS  := -std=gnu11 -O1 -g -Wall -Wextra -Werror -I$(SRCDIR) -Ipsp \
            -isystem ../third_party/dr_flac \

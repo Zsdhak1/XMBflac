@@ -71,7 +71,7 @@ static void full_roundtrip_and_mtime_preserve(void)
     uint64_t h = meta_cache_hash_path("ms0:/MUSIC/cjk.flac");
     uint32_t mt = meta_cache_pack_time(2026, 6, 15, 12, 30, 0);
     FlacStreamInfo in = make_info(44100, 2, 16, 441000);
-    Cover cov = { 1234, 56789, 500, 500 };
+    Cover cov = { 1234, 56789, 500, 500, 1 };
     FlacTags tags = { 0 };
     strcpy(tags.value[FLAC_TAG_TITLE], "\xE6\x99\xB4\xE5\xA4\xA9");
     strcpy(tags.value[FLAC_TAG_ARTIST], "\xE5\x91\xA8\xE6\x9D\xB0\xE4\xBC\xA6");
@@ -205,7 +205,7 @@ static void stat_and_hash_lookup(void)
         .mtime = { 2026, 12, 30, 11, 45, 0 },
         .valid = 1,
     };
-    Cover cov = { 99, 21000, 300, 300 };
+    Cover cov = { 99, 21000, 300, 300, 1 };
     FlacTags tags = { 0 };
     strcpy(tags.value[FLAC_TAG_TITLE], "FastTitle");
 
