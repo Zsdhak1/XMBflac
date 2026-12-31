@@ -7,185 +7,111 @@
 #include "meta_cache.h"
 #include "test.h"
 
-static FlacStreamInfo make_info(uint32_t rate, uint8_t ch, uint8_t bits, uint64_t samples)
+static const FlacStreamInfo k_info = { 44100, 2, 16, 1000, 0 };
+static const Cover k_cover = { 1234, 56789, 500, 400 };
+
+static MetaCache *new_cache(void)
 {
-    FlacStreamInfo info = { rate, ch, bits, samples, 0 };
-    return info;
+    MetaCache *c = calloc(1, sizeof(*c));
+    if (!c)
+        abort();
+    return c;
 }
 
-static void hashing_and_time(void)
+/* Tags of `len` letters each. */
+static FlacTags tags_of(char letter, uint32_t len)
 {
-    uint64_t h1 = meta_cache_hash_path("ms0:/MUSIC/Album/Track.FLAC");
-    uint64_t h2 = meta_cache_hash_path("MS0:/music/album/track.flac");
-    CHECK(h1 != 0);
-    CHECK_EQ(h1, h2);
-    CHECK(h1 != meta_cache_hash_path("ms0:/MUSIC/Album/Other.flac"));
-
-    uint32_t t0 = meta_cache_pack_time(1980, 0, 0, 0, 0, 0);
-    uint32_t t1 = meta_cache_pack_time(2026, 12, 30, 10, 20, 30);
-    uint32_t t2 = meta_cache_pack_time(2026, 12, 30, 10, 20, 32);
-    CHECK(t0 != 0);
-    CHECK(t1 != 0);
-    CHECK(t1 != t2);
-}
-
-static void probe_and_invalidation(void)
-{
-    MetaCache *c = malloc(sizeof(*c));
-    CHECK(c != NULL);
-    meta_cache_init(c);
-
-    uint64_t h = meta_cache_hash_path("ms0:/MUSIC/a.flac");
-    uint32_t mt1 = meta_cache_pack_time(2025, 1, 2, 3, 4, 5);
-    uint32_t mt2 = meta_cache_pack_time(2025, 1, 2, 3, 4, 8);
-    FlacStreamInfo in = make_info(96000, 2, 24, 1234567);
-    FlacStreamInfo out = { 0 };
-
-    CHECK_EQ(meta_cache_get_probe(c, h, 5000, mt1, &out), META_EMPTY);
-    meta_cache_put_probe(c, h, 5000, mt1, true, &in);
-    CHECK_EQ(meta_cache_get_probe(c, h, 5000, mt1, &out), META_PROBE_OK);
-    CHECK_EQ(out.sample_rate, 96000);
-    CHECK_EQ(out.bits_per_sample, 24);
-    CHECK_EQ(out.total_samples, 1234567);
-    CHECK_EQ(meta_cache_get_probe(c, h, 5000, 0, &out), META_PROBE_OK);
-
-    /* Size or mtime change invalidates the entry. */
-    CHECK_EQ(meta_cache_get_probe(c, h, 5001, mt1, &out), META_EMPTY);
-    CHECK_EQ(meta_cache_get_probe(c, h, 5000, mt2, &out), META_EMPTY);
-
-    /* Unsupported verdict is also cached. */
-    uint64_t bad = meta_cache_hash_path("ms0:/MUSIC/bad.flac");
-    meta_cache_put_probe(c, bad, 4096, mt1, false, NULL);
-    CHECK_EQ(meta_cache_get_probe(c, bad, 4096, mt1, &out), META_UNSUPPORTED);
-    CHECK_EQ(meta_cache_get_probe(c, bad, 4096, mt2, &out), META_EMPTY);
-
-    free(c);
-}
-
-static void full_roundtrip_and_mtime_preserve(void)
-{
-    MetaCache *c = malloc(sizeof(*c));
-    CHECK(c != NULL);
-    meta_cache_init(c);
-
-    uint64_t h = meta_cache_hash_path("ms0:/MUSIC/cjk.flac");
-    uint32_t mt = meta_cache_pack_time(2026, 6, 15, 12, 30, 0);
-    FlacStreamInfo in = make_info(44100, 2, 16, 441000);
-    Cover cov = { 1234, 56789, 500, 500 };
     FlacTags tags = { 0 };
-    strcpy(tags.value[FLAC_TAG_TITLE], "\xE6\x99\xB4\xE5\xA4\xA9");
-    strcpy(tags.value[FLAC_TAG_ARTIST], "\xE5\x91\xA8\xE6\x9D\xB0\xE4\xBC\xA6");
-    memset(tags.value[FLAC_TAG_ALBUM], 'A', FLAC_TAG_MAX);
-    tags.value[FLAC_TAG_ALBUM][FLAC_TAG_MAX] = '\0';
-    strcpy(tags.value[FLAC_TAG_DATE], "2024");
-    strcpy(tags.value[FLAC_TAG_GENRE], "Pop");
+    for (int t = 0; t < FLAC_TAG_COUNT; t++)
+        memset(tags.value[t], letter + t, len);
+    return tags;
+}
 
-    /* Probe supplies real mtime; open supplies mtime == 0 and must preserve it. */
-    meta_cache_put_probe(c, h, 99999, mt, true, &in);
-    meta_cache_put_full(c, h, 99999, 0, &in, &cov, &tags);
+static void hash(void)
+{
+    uint64_t h = meta_cache_hash_path("ms0:/MUSIC/Album/Track.FLAC");
+    CHECK(h != 0);
+    CHECK(h == meta_cache_hash_path("MS0:/music/album/track.flac"));
+    CHECK(h != meta_cache_hash_path("ms0:/MUSIC/Album/Other.flac"));
+}
 
-    /* Re-probing the same file must not downgrade META_FULL_OK. */
-    meta_cache_put_probe(c, h, 99999, mt, true, &in);
+static void find(void)
+{
+    MetaCache *c = new_cache();
+    CHECK(!meta_cache_find(c, 7, 5000, 1));
+    meta_cache_add(c, 7, 5000, 1, &k_info);
+    const MetaFile *f = meta_cache_find(c, 7, 5000, 1);
+    CHECK(f && f->info.total_samples == 1000);
+    CHECK(meta_cache_find(c, 7, 5000, 0) == f);
+    CHECK(!meta_cache_find(c, 8, 5000, 1));
 
-    FlacStreamInfo out_info;
-    Cover out_cov;
-    FlacTags out_tags;
-    CHECK_EQ(meta_cache_get_probe(c, h, 99999, mt, &out_info), META_FULL_OK);
-    CHECK(meta_cache_get_full(c, h, 99999, mt, &out_info, &out_cov, &out_tags));
-    CHECK_EQ(out_cov.offset, 1234);
-    CHECK_EQ(out_cov.length, 56789);
-    CHECK_EQ(out_cov.width, 500);
-    CHECK_STR(out_tags.value[FLAC_TAG_TITLE], "\xE6\x99\xB4\xE5\xA4\xA9");
-    CHECK_STR(out_tags.value[FLAC_TAG_ARTIST], "\xE5\x91\xA8\xE6\x9D\xB0\xE4\xBC\xA6");
-    CHECK_EQ(strlen(out_tags.value[FLAC_TAG_ALBUM]), FLAC_TAG_MAX);
-    CHECK_STR(out_tags.value[FLAC_TAG_DATE], "2024");
-    CHECK_STR(out_tags.value[FLAC_TAG_GENRE], "Pop");
-
-    /* Empty tags require no arena bytes. */
-    uint64_t h_empty = meta_cache_hash_path("ms0:/MUSIC/empty.flac");
-    FlacTags empty = { 0 };
-    uint32_t before = c->arena_used;
-    meta_cache_put_full(c, h_empty, 1234, mt, &in, NULL, &empty);
-    CHECK_EQ(c->arena_used, before);
-    CHECK(meta_cache_get_full(c, h_empty, 1234, mt, &out_info, &out_cov, &out_tags));
-    CHECK_EQ(out_cov.length, 0);
-    CHECK_STR(out_tags.value[FLAC_TAG_TITLE], "");
-
-    /* Reverse order: open with mtime == 0, then probe fills in mtime. */
-    uint64_t h_rev = meta_cache_hash_path("ms0:/MUSIC/rev.flac");
-    meta_cache_put_full(c, h_rev, 7777, 0, &in, &cov, &tags);
-    meta_cache_put_probe(c, h_rev, 7777, mt, true, &in);
-    CHECK(meta_cache_get_full(c, h_rev, 7777, mt, &out_info, &out_cov, &out_tags));
-    CHECK_STR(out_tags.value[FLAC_TAG_TITLE], "\xE6\x99\xB4\xE5\xA4\xA9");
-
+    /* Another size or date is another file, which takes its place. */
+    CHECK(!meta_cache_find(c, 7, 5001, 1));
+    CHECK(!meta_cache_find(c, 7, 5000, 2));
+    CHECK(meta_cache_add(c, 7, 5001, 2, &k_info) == f);
+    CHECK(!meta_cache_find(c, 7, 5000, 1));
     free(c);
 }
 
-static void arena_wrap_epoch(void)
+static void oldest_leaves(void)
 {
-    MetaCache *c = malloc(sizeof(*c));
-    CHECK(c != NULL);
-    meta_cache_init(c);
+    MetaCache *c = new_cache();
+    for (uint64_t h = 1; h <= META_CACHE_FILES; h++)
+        meta_cache_add(c, h, 100, 1, &k_info);
+    CHECK(meta_cache_find(c, 1, 100, 1) != NULL);       /* 2 is the oldest now */
+    meta_cache_add(c, 1000, 100, 1, &k_info);
+    CHECK(!meta_cache_find(c, 2, 100, 1));
+    CHECK(meta_cache_find(c, 1, 100, 1) != NULL);
+    CHECK(meta_cache_find(c, 3, 100, 1) != NULL);
+    CHECK(meta_cache_find(c, 1000, 100, 1) != NULL);
+    free(c);
+}
 
-    FlacStreamInfo in = make_info(48000, 2, 16, 480000);
-    FlacTags big = { 0 };
-    for (int t = 0; t < FLAC_TAG_COUNT; t++) {
-        memset(big.value[t], 'a' + t, FLAC_TAG_MAX);
-        big.value[t][FLAC_TAG_MAX] = '\0';
+static void opened(void)
+{
+    MetaCache *c = new_cache();
+    MetaFile *f = meta_cache_add(c, 7, 5000, 1, &k_info);
+    FlacTags in = tags_of('a', FLAC_TAG_MAX), out;
+    in.value[FLAC_TAG_ALBUM][0] = '\0';
+    CHECK(!meta_cache_get_tags(c, f, &out));
+    meta_cache_set_opened(c, f, &k_cover, &in);
+    CHECK(meta_cache_get_tags(c, f, &out));
+    for (int t = 0; t < FLAC_TAG_COUNT; t++)
+        CHECK_STR(out.value[t], in.value[t]);
+    CHECK_EQ(f->cover.offset, 1234);
+    CHECK_EQ(f->cover.height, 400);
+    free(c);
+}
+
+/* Going round the ring: each file has its own tags or none, and the last ones stay. */
+static void tags_ring(void)
+{
+    MetaCache *c = new_cache();
+    enum { FILES = 300, LEN = 60, KEPT = META_CACHE_TAGS_SIZE / (FLAC_TAG_COUNT * (LEN + 1)) };
+    for (int i = 0; i < FILES; i++) {
+        FlacTags in = tags_of((char)('0' + i % 70), LEN);
+        meta_cache_set_opened(c, meta_cache_add(c, (uint64_t)i + 1, 100, 1, &k_info), &k_cover,
+                              &in);
     }
-
-    uint64_t h0 = 0x100;
-    meta_cache_put_full(c, h0, 1000, 10, &in, NULL, &big);
-
-    /* Fill past META_CACHE_ARENA_SIZE on distinct sets so h0 stays in its slot. */
-    uint32_t entries = META_CACHE_ARENA_SIZE / (FLAC_TAG_COUNT * (FLAC_TAG_MAX + 1)) + 2;
-    for (uint32_t i = 1; i <= entries; i++)
-        meta_cache_put_full(c, 0x100 + i, 1000 + i, 10, &in, NULL, &big);
-
-    FlacStreamInfo out_info;
-    FlacTags out_tags;
-    CHECK_EQ(meta_cache_get_probe(c, h0, 1000, 10, &out_info), META_FULL_OK);
-    CHECK(!meta_cache_get_full(c, h0, 1000, 10, &out_info, NULL, &out_tags));
-    CHECK(meta_cache_get_full(c, 0x100 + entries, 1000 + entries, 10,
-                              &out_info, NULL, &out_tags));
-    CHECK_EQ(strlen(out_tags.value[FLAC_TAG_TITLE]), FLAC_TAG_MAX);
-
-    free(c);
-}
-
-static void lru_eviction_in_set(void)
-{
-    MetaCache *c = malloc(sizeof(*c));
-    CHECK(c != NULL);
-    meta_cache_init(c);
-
-    FlacStreamInfo in = make_info(44100, 2, 16, 1000);
-    FlacStreamInfo out;
-    /* All keys below land in set 0 (low 6 bits are 0). */
-    uint64_t k[5];
-    for (int i = 0; i < 5; i++)
-        k[i] = (uint64_t)(i + 1) * META_CACHE_SETS;
-
-    for (int i = 0; i < 4; i++)
-        meta_cache_put_probe(c, k[i], 100 + (uint32_t)i, 1, true, &in);
-    /* Touch k[0] so k[1] becomes the least recently used slot. */
-    CHECK_EQ(meta_cache_get_probe(c, k[0], 100, 1, &out), META_PROBE_OK);
-
-    meta_cache_put_probe(c, k[4], 104, 1, true, &in);
-    CHECK_EQ(meta_cache_get_probe(c, k[0], 100, 1, &out), META_PROBE_OK);
-    CHECK_EQ(meta_cache_get_probe(c, k[1], 101, 1, &out), META_EMPTY);
-    CHECK_EQ(meta_cache_get_probe(c, k[2], 102, 1, &out), META_PROBE_OK);
-    CHECK_EQ(meta_cache_get_probe(c, k[3], 103, 1, &out), META_PROBE_OK);
-    CHECK_EQ(meta_cache_get_probe(c, k[4], 104, 1, &out), META_PROBE_OK);
-
+    int kept = 0;
+    for (int i = 0; i < FILES; i++) {
+        FlacTags want = tags_of((char)('0' + i % 70), LEN), out;
+        bool there = meta_cache_get_tags(c, meta_cache_find(c, (uint64_t)i + 1, 100, 1), &out);
+        kept += there;
+        for (int t = 0; there && t < FLAC_TAG_COUNT; t++)
+            CHECK_STR(out.value[t], want.value[t]);
+        if (i >= FILES - (KEPT - 1))
+            CHECK(there);
+    }
+    CHECK(kept <= KEPT);
     free(c);
 }
 
 void test_meta_cache(void)
 {
-    hashing_and_time();
-    probe_and_invalidation();
-    full_roundtrip_and_mtime_preserve();
-    arena_wrap_epoch();
-    lru_eviction_in_set();
+    hash();
+    find();
+    oldest_leaves();
+    opened();
+    tags_ring();
 }

@@ -1,13 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * XMBflac - in-RAM cache for FLAC STREAMINFO, tags, and cover geometry.
- * Pure code, no system calls and no Memory Stick writes.
+ * XMBflac - what is known of the FLAC files seen, in RAM. Pure code.
  *
- * Keyed by a case-insensitive 64-bit FNV-1a hash of the path together with
- * the file's size and packed modification time (0 means mtime unknown).
- * Tag strings are packed into a fixed arena protected by an epoch counter:
- * when the arena wraps, older entries fall back to re-reading tags while
- * keeping their cached STREAMINFO valid.
+ * A table of files, found by a hash of the path; when it is full, the one used
+ * the longest ago makes room. The tags are apart, in a ring: new ones go over the
+ * oldest, whose file then has to be read again.
  */
 #ifndef XMBFLAC_META_CACHE_H
 #define XMBFLAC_META_CACHE_H
@@ -18,72 +15,41 @@
 #include "cover.h"
 #include "flac_meta.h"
 
-#define META_CACHE_SETS       128
-#define META_CACHE_WAYS       4
-#define META_CACHE_ARENA_SIZE 32768
-#define META_CACHE_TAG_NONE   0xFFFFu
-
-typedef enum {
-    META_EMPTY = 0,
-    META_PROBE_OK = 1,
-    META_FULL_OK = 2,
-    META_UNSUPPORTED = 3,
-} MetaState;
+#define META_CACHE_FILES     512
+#define META_CACHE_TAGS_SIZE 32768u     /* most files need about 60 bytes */
 
 typedef struct {
-    uint64_t path_hash;
-    uint32_t file_size;
-    uint32_t mtime;
-    uint64_t total_samples;
-    uint32_t sample_rate;
-    uint32_t stream_offset;
-    uint8_t channels;
-    uint8_t bits_per_sample;
-    uint8_t state;
-    uint8_t lru;                    /* 0 = most recently used, 3 = oldest */
+    uint64_t path_hash;             /* 0: unused */
+    uint32_t file_size, mtime;
+    uint32_t last_use;
+    FlacStreamInfo info;            /* all zeros if it is not a FLAC */
+    bool opened;                    /* what follows is known too */
     Cover cover;
-    uint16_t tag_off;
-    uint16_t tag_len;
-    uint32_t tag_epoch;
-} MetaCacheSlot;
+    uint32_t tags_at;               /* as tags_end */
+} MetaFile;
 
 typedef struct {
-    MetaCacheSlot slots[META_CACHE_SETS][META_CACHE_WAYS];
-    uint8_t arena[META_CACHE_ARENA_SIZE];
-    uint32_t arena_used;
-    uint32_t arena_epoch;
-    FlacTags scratch_tags;          /* avoids FlacTags on kernel syscall stacks */
-} MetaCache;
+    MetaFile files[META_CACHE_FILES];
+    char tags[META_CACHE_TAGS_SIZE];
+    uint32_t tags_end;              /* counts on past the size: see get_tags */
+    uint32_t uses;
+} MetaCache;                        /* starts as zeros */
 
-void meta_cache_init(MetaCache *c);
-
-/* Case-insensitive 64-bit FNV-1a hash of `path`; never returns 0. */
+/* Of the path, ignoring the case of its letters. Never 0. */
 uint64_t meta_cache_hash_path(const char *path);
 
-/* Packs a FAT modification time into a 32-bit key; 0 is reserved for unknown. */
-uint32_t meta_cache_pack_time(uint16_t year, uint8_t month, uint8_t day,
-                              uint8_t hour, uint8_t minute, uint8_t second);
+/* NULL if the file is not there, or has changed. mtime 0: whatever its date is. */
+MetaFile *meta_cache_find(MetaCache *c, uint64_t path_hash, uint32_t file_size, uint32_t mtime);
 
-/* Looks up STREAMINFO (or unsupported verdict). Returns META_EMPTY on miss. */
-MetaState meta_cache_get_probe(MetaCache *c, uint64_t hash, uint32_t file_size,
-                               uint32_t mtime, FlacStreamInfo *info_out);
+/* Adds a file, in place of what was known of it. */
+MetaFile *meta_cache_add(MetaCache *c, uint64_t path_hash, uint32_t file_size, uint32_t mtime,
+                         const FlacStreamInfo *info);
 
-/* Looks up STREAMINFO, cover geometry, and tags. Returns false on miss or
- * after the tag arena has wrapped past this entry's epoch. */
-bool meta_cache_get_full(MetaCache *c, uint64_t hash, uint32_t file_size,
-                         uint32_t mtime, FlacStreamInfo *info_out,
-                         Cover *cover_out, FlacTags *tags_out);
+/* Adds what only opening the file tells. */
+void meta_cache_set_opened(MetaCache *c, MetaFile *file, const Cover *cover,
+                           const FlacTags *tags);
 
-/* Stores a probe result. Preserves an existing META_FULL_OK entry for the same
- * file size and compatible mtime, filling in mtime when it was 0. */
-void meta_cache_put_probe(MetaCache *c, uint64_t hash, uint32_t file_size,
-                          uint32_t mtime, bool supported,
-                          const FlacStreamInfo *info);
-
-/* Stores full metadata. Preserves an existing slot's mtime when called with
- * mtime == 0 for the same file size. */
-void meta_cache_put_full(MetaCache *c, uint64_t hash, uint32_t file_size,
-                         uint32_t mtime, const FlacStreamInfo *info,
-                         const Cover *cover, const FlacTags *tags);
+/* False if the file has not been opened, or its tags are not there any more. */
+bool meta_cache_get_tags(const MetaCache *c, const MetaFile *file, FlacTags *tags);
 
 #endif /* XMBFLAC_META_CACHE_H */
