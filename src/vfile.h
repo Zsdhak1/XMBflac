@@ -2,9 +2,9 @@
 /*
  * XMBflac - virtual WAV files.
  *
- * Each open virtual file gets a synthetic handle (VFD_BASE); the backing FLAC
- * file is opened lazily when cover bytes or PCM audio are read. It serves the
- * WAV header, cover slot, and decoded PCM audio.
+ * A virtual file serves the WAV header, the cover and the decoded audio of a
+ * FLAC file, which is only opened when one of these has to be read from it. Its
+ * fd is not one of the kernel's.
  *
  * Every function may be called from any thread, on behalf of user or kernel
  * callers. Buffers passed in must already be validated for the caller.
@@ -29,12 +29,12 @@ int vfile_init(const IoFuncs *io);
 int vfile_probe(const char *flac_path, const SceIoStat *stat, WavLayout *layout,
                 FlacStreamInfo *info);
 
-/* Answers getstat() from RAM when the FLAC's stream info and stat are cached. */
-bool vfile_cached_stat(const char *flac_path, SceIoStat *stat_out);
+/* Whether `flac_path` is to be served as `wav_path` going by what listings have
+ * shown, without looking for either file. Fills in `stat`, unless NULL. */
+bool vfile_known(const char *wav_path, const char *flac_path, SceIoStat *stat);
 
-/* Whether `flac_path` has a supported cached entry (lets hk_open skip probing
- * for a nonexistent .wav file). */
-bool vfile_has_cached(const char *flac_path);
+/* A listing has shown a real WAV file: it goes before a FLAC of that name. */
+void vfile_saw_wav(const char *wav_path);
 
 /* Opens a FLAC file as a virtual WAV. Returns its fd or a negative error. */
 SceUID vfile_open(const char *flac_path);

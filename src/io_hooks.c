@@ -22,7 +22,6 @@
 #include "io_hooks.h"
 #include "kernel_util.h"
 #include "log.h"
-#include "meta_cache.h"
 #include "path.h"
 #include "rco_icon.h"
 #include "sysctrl.h"
@@ -94,68 +93,6 @@ static void dir_untrack(SceUID fd)
 
 /* ------------------------------------------------------------- listing */
 
-/* Tracks genuine .wav files seen in music directories so we never skip the
- * real filesystem lookup when both foo.wav and foo.flac exist. If more than
- * REAL_WAV_MAX distinct real .wav files are seen, the skip optimization is
- * disabled globally so a real .wav is never shadowed by a .flac. */
-#define REAL_WAV_MAX 128
-static u64 g_real_wavs[REAL_WAV_MAX];
-static u32 g_real_wav_count;
-static bool g_real_wav_overflow;
-
-static bool name_is_wav(const char *name)
-{
-    size_t n = strnlen(name, PATH_MAX_LEN);
-    if (n < 4 || name[n - 4] != '.')
-        return false;
-    char c1 = name[n - 3] | 0x20;
-    char c2 = name[n - 2] | 0x20;
-    char c3 = name[n - 1] | 0x20;
-    return c1 == 'w' && c2 == 'a' && c3 == 'v';
-}
-
-static void real_wav_add(u64 hash)
-{
-    if (hash == 0)
-        return;
-    int intr = sceKernelCpuSuspendIntr();
-    if (g_real_wav_overflow) {
-        sceKernelCpuResumeIntr(intr);
-        return;
-    }
-    for (u32 i = 0; i < g_real_wav_count; i++) {
-        if (g_real_wavs[i] == hash) {
-            sceKernelCpuResumeIntr(intr);
-            return;
-        }
-    }
-    if (g_real_wav_count < REAL_WAV_MAX)
-        g_real_wavs[g_real_wav_count++] = hash;
-    else
-        g_real_wav_overflow = true;
-    sceKernelCpuResumeIntr(intr);
-}
-
-static bool real_wav_has(u64 hash)
-{
-    if (hash == 0)
-        return false;
-    bool found = false;
-    int intr = sceKernelCpuSuspendIntr();
-    if (g_real_wav_overflow) {
-        found = true;
-    } else {
-        for (u32 i = 0; i < g_real_wav_count; i++) {
-            if (g_real_wavs[i] == hash) {
-                found = true;
-                break;
-            }
-        }
-    }
-    sceKernelCpuResumeIntr(intr);
-    return found;
-}
-
 static SceUID hk_dopen(const char *path)
 {
     SceUID fd = g_io.dopen(path);
@@ -197,59 +134,51 @@ static void rename_private(SceIoDirent *entry)
         name_flac_to_wav(p->long_name);
 }
 
-static int hk_dread(SceUID fd, SceIoDirent *entry)
+/* An entry of a music directory: a FLAC file is made the WAV file the XMB will
+ * see. */
+static void convert_entry(SceUID fd, SceIoDirent *entry)
 {
-    int ret = g_io.dread(fd, entry);
-    if (ret <= 0 || !caller_may_access(entry, sizeof(*entry)))
-        return ret;
-    if (FIO_S_ISDIR(entry->d_stat.st_mode))
-        return ret;
-
+    /* Unknown directory or unsupported file: leave the entry as it is. */
     OpenDir *dir = dir_find(fd);
     char path[PATH_MAX_LEN];
-    if (dir && name_is_wav(entry->d_name) &&
-        path_join(dir->path, entry->d_name, path, sizeof(path))) {
-        real_wav_add(meta_cache_hash_path(path));
-        return ret;
-    }
-    if (!name_is_flac(entry->d_name))
-        return ret;
-
-    /* Unknown directory or unsupported file: leave the entry as it is. */
+    if (!dir || !path_join(dir->path, entry->d_name, path, sizeof(path)))
+        return;
+    if (path_is_wav(path))
+        vfile_saw_wav(path);
     WavLayout layout;
     FlacStreamInfo info;
-    if (!dir || !path_join(dir->path, entry->d_name, path, sizeof(path)) ||
+    if (!name_is_flac(entry->d_name) ||
         vfile_probe(path, &entry->d_stat, &layout, &info) != 0)
-        return ret;
+        return;
 
     entry->d_stat.st_size = layout.file_size;
     name_flac_to_wav(entry->d_name);
     rename_private(entry);
     xmb_codec_add_name(entry->d_name, info.bits_per_sample, info.channels);
+}
+
+static int hk_dread(SceUID fd, SceIoDirent *entry)
+{
+    int ret = g_io.dread(fd, entry);
+    if (ret > 0 && caller_may_access(entry, sizeof(*entry)) &&
+        !FIO_S_ISDIR(entry->d_stat.st_mode))
+        convert_entry(fd, entry);
     return ret;
 }
 
-static int hk_getstat(const char *path, SceIoStat *stat)
+/* The stat of the FLAC to serve as this WAV file, if listings have shown it. */
+static bool known_flac_stat(const char *wav_path, SceIoStat *stat)
 {
-    if (caller_may_access(path, 1) && caller_may_access(stat, sizeof(*stat))) {
-        char flac[PATH_MAX_LEN];
-        if (path_wav_to_flac(path, flac, sizeof(flac)) &&
-            !real_wav_has(meta_cache_hash_path(path))) {
-            SceIoStat st;
-            if (vfile_cached_stat(flac, &st)) {
-                memcpy(stat, &st, sizeof(st));
-                return 0;
-            }
-        }
-    }
-
-    int ret = g_io.getstat(path, stat);
-    if (ret >= 0 || !caller_may_access(path, 1) || !caller_may_access(stat, sizeof(*stat)))
-        return ret;
-
     char flac[PATH_MAX_LEN];
-    if (!path_wav_to_flac(path, flac, sizeof(flac)))
-        return ret;
+    return path_wav_to_flac(wav_path, flac, sizeof(flac)) && vfile_known(wav_path, flac, stat);
+}
+
+/* The same, going to the file. Returns 0, or -1 if there is no such FLAC. */
+static int flac_stat(const char *wav_path, SceIoStat *stat)
+{
+    char flac[PATH_MAX_LEN];
+    if (!path_wav_to_flac(wav_path, flac, sizeof(flac)))
+        return -1;
 
     SceIoStat st;
     WavLayout layout;
@@ -257,11 +186,22 @@ static int hk_getstat(const char *path, SceIoStat *stat)
     int r = g_io.getstat(flac, &st);
     k1_restore(k1);
     if (r < 0 || vfile_probe(flac, &st, &layout, NULL) != 0)
-        return ret;
+        return -1;
 
     st.st_size = layout.file_size;
-    memcpy(stat, &st, sizeof(st));
+    *stat = st;
     return 0;
+}
+
+static int hk_getstat(const char *path, SceIoStat *stat)
+{
+    if (!caller_may_access(path, 1) || !caller_may_access(stat, sizeof(*stat)))
+        return g_io.getstat(path, stat);
+    bool wav = path_is_wav(path);
+    if (wav && known_flac_stat(path, stat))
+        return 0;
+    int ret = g_io.getstat(path, stat);
+    return ret < 0 && wav && flac_stat(path, stat) == 0 ? 0 : ret;
 }
 
 /* ------------------------------------------------------- resource file */
@@ -343,30 +283,30 @@ static int rco_read(SceUID fd, void *buf, SceSize len)
 
 /* --------------------------------------------------------------- files */
 
+/* The FLAC to serve as this WAV file; `if_known`, only if listings have shown it. */
+static SceUID open_flac(const char *wav_path, bool if_known)
+{
+    char flac[PATH_MAX_LEN];
+    if (!path_wav_to_flac(wav_path, flac, sizeof(flac)) ||
+        (if_known && !vfile_known(wav_path, flac, NULL)))
+        return -1;
+    return vfile_open(flac);
+}
+
 static SceUID hk_open(const char *path, int flags, SceMode mode)
 {
-    if (!(flags & WRITE_FLAGS) && caller_may_access(path, 1)) {
-        char flac[PATH_MAX_LEN];
-        if (path_wav_to_flac(path, flac, sizeof(flac)) &&
-            !real_wav_has(meta_cache_hash_path(path)) &&
-            vfile_has_cached(flac)) {
-            SceUID vfd = vfile_open(flac);
-            if (vfd >= 0)
-                return vfd;
-        }
-    }
+    if ((flags & WRITE_FLAGS) || !caller_may_access(path, 1))
+        return g_io.open(path, flags, mode);
+    bool wav = path_is_wav(path);
+    SceUID vfd = wav ? open_flac(path, true) : -1;
+    if (vfd >= 0)
+        return vfd;
 
     SceUID fd = g_io.open(path, flags, mode);
-    if (fd >= 0 && !(flags & WRITE_FLAGS) && caller_may_access(path, 1))
+    if (fd >= 0)
         rco_opened(fd, path);
-    if (fd >= 0 || (flags & WRITE_FLAGS) || !caller_may_access(path, 1))
-        return fd;
-
-    char flac[PATH_MAX_LEN];
-    if (!path_wav_to_flac(path, flac, sizeof(flac)))
-        return fd;
-
-    SceUID vfd = vfile_open(flac);
+    else if (wav)
+        vfd = open_flac(path, false);
     return vfd >= 0 ? vfd : fd;         /* on failure, the original error */
 }
 

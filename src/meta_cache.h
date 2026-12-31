@@ -19,23 +19,12 @@
 #define META_CACHE_TAGS_SIZE 32768u     /* most files need about 60 bytes */
 
 typedef struct {
-    uint16_t year;
-    uint8_t month, day, hour, minute, second;
-} MetaDateTime;
-
-/* What getstat says of the file. */
-typedef struct {
-    uint32_t mode, attr;
-    MetaDateTime ctime, atime, mtime;
-    bool valid;
-} MetaFileStat;
-
-typedef struct {
     uint64_t path_hash;             /* 0: unused */
-    uint32_t file_size, mtime;
+    uint32_t file_size;
+    uint32_t mtime, ctime, atime;   /* as FAT packs them; 0: not known */
+    uint16_t mode, attributes;
     uint32_t last_use;
     FlacStreamInfo info;            /* all zeros if it is not a FLAC */
-    MetaFileStat stat;
     bool opened;                    /* what follows is known too */
     Cover cover;
     uint32_t tags_at;               /* as tags_end */
@@ -57,7 +46,7 @@ MetaFile *meta_cache_find_path(MetaCache *c, uint64_t path_hash);
 /* NULL if the file is not there, or has changed. mtime 0: whatever its date is. */
 MetaFile *meta_cache_find(MetaCache *c, uint64_t path_hash, uint32_t file_size, uint32_t mtime);
 
-/* Adds a file, in place of what was known of it, without its stat. */
+/* Adds a file, in place of what was known of it */
 MetaFile *meta_cache_add(MetaCache *c, uint64_t path_hash, uint32_t file_size, uint32_t mtime,
                          const FlacStreamInfo *info);
 

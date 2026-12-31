@@ -22,6 +22,7 @@
 #define BLOCK_FRAMES 4096
 #define BLOCKS       8
 #define PATH         "ms0:/MUSIC/a.flac"
+#define WAV_PATH     "ms0:/MUSIC/a.wav"
 
 /* Where the XMB reads the header of the "data" chunk: 16 KiB of it while
  * listing, and 64 KiB to start playing. */
@@ -208,7 +209,9 @@ static int read_at(SceUID fd, u32 pos, u32 len)
 /* As the XMB lists it, with the file's date. */
 static int probe(u16 day)
 {
-    SceIoStat stat = { .st_size = g_size, .sce_st_mtime = { 2026, 12, day, 0, 0, 0, 0 } };
+    SceIoStat stat = {
+        .st_mode = 0x21FF, .st_size = g_size, .sce_st_mtime = { 2026, 12, day, 23, 59, 58, 0 },
+    };
     WavLayout layout;
     return vfile_probe(PATH, &stat, &layout, NULL);
 }
@@ -259,16 +262,23 @@ static void known_file_is_not_read(void)
     CHECK_EQ(g_reads, 0);
 }
 
-/* What getstat and open ask before going to the Memory Stick. */
-static void known_file_is_answered(void)
+/* What a listing has shown is known without going to the Memory Stick. */
+static void listed_file_is_known(void)
 {
     SceIoStat stat;
-    CHECK(vfile_has_cached(PATH));
-    CHECK(vfile_cached_stat(PATH, &stat));
+    g_opens = 0;
+    CHECK(vfile_known(WAV_PATH, PATH, NULL));
+    CHECK(vfile_known(WAV_PATH, PATH, &stat));
     CHECK_EQ(stat.st_size, WAV_DATA_OFFSET + BLOCKS * BLOCK_FRAMES * 4);
-    CHECK_EQ(stat.sce_st_mtime.day, 1);
-    CHECK(!vfile_has_cached("ms0:/MUSIC/b.flac"));
-    CHECK(!vfile_cached_stat("ms0:/MUSIC/b.flac", &stat));
+    CHECK_EQ(stat.st_mode, 0x21FF);
+    CHECK(stat.sce_st_mtime.year == 2026 && stat.sce_st_mtime.month == 12);
+    CHECK(stat.sce_st_mtime.day == 1 && stat.sce_st_mtime.hour == 23);
+    CHECK(stat.sce_st_mtime.minute == 59 && stat.sce_st_mtime.second == 58);
+    CHECK(!vfile_known("ms0:/MUSIC/b.wav", "ms0:/MUSIC/b.flac", NULL));
+    CHECK_EQ(g_opens, 0);
+
+    vfile_saw_wav("ms0:/MUSIC/A.WAV");
+    CHECK(!vfile_known(WAV_PATH, PATH, NULL));
 }
 
 /* The cover's bytes, at the same place of the slot from any open. */
@@ -331,7 +341,7 @@ int main(void)
     playback_starts_at_the_start();
     listing_does_not_decode();
     known_file_is_not_read();
-    known_file_is_answered();
+    listed_file_is_known();
     cover_is_read_once();
     changed_file_is_read();
     read_errors_are_forgotten();

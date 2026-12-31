@@ -53,20 +53,13 @@ static void find(void)
     free(c);
 }
 
-/* By its path alone, with what getstat says of it. */
 static void find_path(void)
 {
     MetaCache *c = new_cache();
-    const MetaFileStat stat = {
-        .mode = 0x21FF, .attr = 0x20, .ctime = { 2026, 12, 1, 8, 0, 0 },
-        .atime = { 2026, 12, 2, 9, 0, 0 }, .mtime = { 2026, 12, 30, 11, 45, 0 }, .valid = true,
-    };
     CHECK(!meta_cache_find_path(c, 7));
-    meta_cache_add(c, 7, 5000, 1, &k_info)->stat = stat;
-    const MetaFile *f = meta_cache_find_path(c, 7);
-    CHECK(f && f->file_size == 5000 && f->mtime == 1);
-    CHECK(f && f->stat.valid && f->stat.mode == 0x21FF && f->stat.mtime.day == 30);
-    CHECK(!meta_cache_add(c, 7, 5001, 2, &k_info)->stat.valid);
+    const MetaFile *f = meta_cache_add(c, 7, 5000, 1, &k_info);
+    CHECK(meta_cache_find_path(c, 7) == f);
+    CHECK(!meta_cache_find_path(c, 8));
     free(c);
 }
 
