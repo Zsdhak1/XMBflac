@@ -22,11 +22,12 @@
 /* `io` must stay valid; its entries may change (see io_funcs.h). */
 int vfile_init(const IoFuncs *io);
 
-/* Probes a FLAC file using its directory entry's size, mtime, and SceIoStat,
- * populating the in-RAM cache so getstat() and open() can skip disk I/O.
- * Returns 0, or a negative value if the file is not a FLAC we can serve. */
-int vfile_probe_dirent(const char *flac_path, const SceIoStat *st,
-                       WavLayout *layout, FlacStreamInfo *info);
+/* Layout of the virtual WAV for a FLAC file, without keeping it open, and
+ * its STREAMINFO in `info` (may be NULL). `stat` is the file's own: while it
+ * is the same, the file is only read once. Returns 0, or a negative value if
+ * the file is not a FLAC we can serve. */
+int vfile_probe(const char *flac_path, const SceIoStat *stat, WavLayout *layout,
+                FlacStreamInfo *info);
 
 /* Answers getstat() from RAM when the FLAC's stream info and stat are cached. */
 bool vfile_cached_stat(const char *flac_path, SceIoStat *stat_out);

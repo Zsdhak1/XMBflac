@@ -21,6 +21,12 @@ DECODER_SRCS := test_decoder.c host_mem.c $(SRCDIR)/flac_decoder.c \
                 $(SRCDIR)/flac_meta.c $(SRCDIR)/wav.c \
                 $(SRCDIR)/cover.c $(SRCDIR)/jpeg.c
 
+# vfile.c, over a PSP and a file made up by the test.
+VFILE_SRCS := test_vfile.c host_mem.c $(SRCDIR)/vfile.c $(SRCDIR)/meta_cache.c \
+              $(SRCDIR)/flac_meta.c $(SRCDIR)/flac_decoder.c $(SRCDIR)/drflac_impl.c \
+              $(SRCDIR)/hrir.c $(SRCDIR)/vfpu_worker.c $(SRCDIR)/wav.c \
+              $(SRCDIR)/cover.c $(SRCDIR)/jpeg.c
+
 CFLAGS  := -std=gnu11 -O1 -g -Wall -Wextra -Werror -I$(SRCDIR) -Ipsp \
            -isystem ../third_party/dr_flac \
            -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -31,13 +37,19 @@ HEADERS := $(wildcard *.h) $(wildcard psp/*.h) $(wildcard $(SRCDIR)/*.h)
 
 all: run
 
-run: $(BUILD)/run_tests $(BUILD)/run_decoder_tests
+run: $(BUILD)/run_tests $(BUILD)/run_vfile_tests $(BUILD)/run_decoder_tests
 	$(BUILD)/run_tests
+	$(BUILD)/run_vfile_tests
 	$(BUILD)/run_decoder_tests $(BUILD)
 
 $(BUILD)/run_tests: $(UNIT_SRCS) $(HEADERS)
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(UNIT_SRCS) -lm -o $@
+
+# kernel_util.h takes addresses for 32-bit numbers, as they are on the PSP.
+$(BUILD)/run_vfile_tests: $(VFILE_SRCS) $(HEADERS)
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -Wno-pointer-to-int-cast $(VFILE_SRCS) -lm -o $@
 
 $(BUILD)/run_decoder_tests: $(DECODER_SRCS) $(HEADERS)
 	mkdir -p $(BUILD)
