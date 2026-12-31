@@ -9,10 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Faster music folder listing: STREAMINFO, tags, and cover geometry are
-  cached in RAM, opening reads headers in a single buffered pass with early
-  exit after comments and front cover, and listing reads no longer open the
-  FLAC decoder (thanks @Zsdhak1).
+- Music folders with FLAC files open and scroll faster: what the XMB asks of
+  each file is kept in memory, so the Memory Stick is read much less, and
+  nothing is decoded until a track plays (thanks @Zsdhak1).
 
 ## [2.0.0] - 2026-12-28
 
