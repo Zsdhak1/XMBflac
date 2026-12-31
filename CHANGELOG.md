@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Music folders with FLAC files open and scroll faster: what the XMB asks of
+  each file is kept in memory, so the Memory Stick is read much less, and
+  nothing is decoded until a track plays (thanks @Zsdhak1).
+
 ## [2.0.0] - 2026-12-28
 
 ### Added

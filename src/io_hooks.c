@@ -148,7 +148,7 @@ static int hk_dread(SceUID fd, SceIoDirent *entry)
     WavLayout layout;
     FlacStreamInfo info;
     if (!dir || !path_join(dir->path, entry->d_name, path, sizeof(path)) ||
-        vfile_probe(path, &layout, &info) != 0)
+        vfile_probe(path, &entry->d_stat, &layout, &info) != 0)
         return ret;
 
     entry->d_stat.st_size = layout.file_size;
@@ -173,7 +173,7 @@ static int hk_getstat(const char *path, SceIoStat *stat)
     u32 k1 = k1_enter_kernel();
     int r = g_io.getstat(flac, &st);
     k1_restore(k1);
-    if (r < 0 || vfile_probe(flac, &layout, NULL) != 0)
+    if (r < 0 || vfile_probe(flac, &st, &layout, NULL) != 0)
         return ret;
 
     st.st_size = layout.file_size;

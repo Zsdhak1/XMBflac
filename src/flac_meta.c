@@ -305,7 +305,8 @@ FlacStatus flac_read_metadata(FlacReadFn read, void *ctx, const FlacStreamInfo *
         } else if (type == PICTURE_TYPE) {
             parse_picture(&w, p, p + len, picture);
         }
-        if (last)
+        /* Nothing better can come after these two. */
+        if (last || (have_comments && picture->length && picture->type == FRONT_COVER))
             break;
         p += len;
     }

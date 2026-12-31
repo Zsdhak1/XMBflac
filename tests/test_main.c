@@ -10,6 +10,7 @@ int main(void)
 {
     test_path();
     test_flac_meta();
+    test_meta_cache();
     test_wav();
     test_cover();
     test_xmb();
