@@ -172,22 +172,27 @@ static MetaCache *cache_get(void)
     return g_cache;
 }
 
-/* k1 = 0. The STREAMINFO of a file, all zeros if it has none. False if it could
- * not be read, which says nothing of the file. */
-static bool read_info(const char *path, FlacStreamInfo *info)
+typedef struct {
+    const char *path;
+    FlacStreamInfo *info;           /* all zeros, and so left if it is not a FLAC */
+} InfoJob;
+
+/* On the extended stack, k1 = 0. Returns -1 if the file could not be read, which
+ * says nothing of it. */
+static int info_job(void *arg)
 {
-    memset(info, 0, sizeof(*info));
-    SceUID fd = g_io->open(path, PSP_O_RDONLY, 0);
+    const InfoJob *job = arg;
+    SceUID fd = g_io->open(job->path, PSP_O_RDONLY, 0);
     if (fd < 0)
-        return false;
+        return -1;
     FdReader reader = { .io = g_io, .fd = fd };
-    FlacStatus fs = flac_read_streaminfo(read_at, &reader, info);
+    FlacStatus fs = flac_read_streaminfo(read_at, &reader, job->info);
     g_io->close(fd);
     if (fs != FLAC_OK) {
-        LOG_D("not a FLAC (%d): %s", fs, path);
-        memset(info, 0, sizeof(*info));
+        LOG_D("not a FLAC (%d): %s", fs, job->path);
+        memset(job->info, 0, sizeof(*job->info));
     }
-    return !reader.failed;
+    return reader.failed ? -1 : 0;
 }
 
 /* As FAT does, from 1980 and every two seconds. */
@@ -218,11 +223,11 @@ int vfile_probe(const char *flac_path, const SceIoStat *stat, WavLayout *layout,
     lock();
     MetaCache *c = cache_get();
     MetaFile *file = c ? meta_cache_find(c, hash, file_size, mtime) : NULL;
-    if (file)
-        *info = file->info;
+    *info = file ? file->info : (FlacStreamInfo){ 0 };
     unlock();
 
-    if (!file && read_info(flac_path, info) && c) {
+    InfoJob job = { flac_path, info };
+    if (!file && kstack_run(info_job, &job) == 0 && c) {
         lock();
         file = meta_cache_add(c, hash, file_size, mtime, info);
         file->ctime = pack_time(&stat->sce_st_ctime);
@@ -468,9 +473,9 @@ static bool open_real_file(VFile *v)
 typedef struct {
     VFile *file;
     u8 *dst;
-    u32 offset;                     /* into the PCM data */
+    u32 offset;                     /* into the cover slot, or the audio */
     u32 len;
-} PcmJob;
+} ReadJob;
 
 /*
  * Sets the clock floor to the highest among the files being decoded. The XMB
@@ -499,7 +504,7 @@ static void update_clock_floor(void)
 /* On the extended stack, k1 = 0, lock held. */
 static int pcm_job(void *arg)
 {
-    PcmJob *job = arg;
+    const ReadJob *job = arg;
     VFile *v = job->file;
 
     if (!v->decoder && !v->decoder_failed) {
@@ -530,7 +535,7 @@ static int pcm_job(void *arg)
 static void read_pcm(VFile *v, u8 *dst, u32 offset, u32 len)
 {
     u32 start = sceKernelGetSystemTimeLow();
-    PcmJob job = { v, dst, offset, len };
+    ReadJob job = { v, dst, offset, len };
     if (kstack_run(pcm_job, &job) < 0)
         memset(dst, 0, len);
     u32 us = sceKernelGetSystemTimeLow() - start;
@@ -598,6 +603,14 @@ static int read_ahead(void *ctx, uint32_t offset, void *buf, uint32_t len)
     return (int)done;
 }
 
+/* On the extended stack, k1 = 0, lock held. */
+static int cover_job(void *arg)
+{
+    const ReadJob *job = arg;
+    cover_read(&job->file->cover, job->offset, job->dst, job->len, read_ahead, job->file);
+    return 0;
+}
+
 /* Lock held, k1 = 0. One region of the file (see wav.h) at a time. */
 static u32 read_region(VFile *v, u32 pos, u8 *dst, u32 len)
 {
@@ -609,7 +622,9 @@ static u32 read_region(VFile *v, u32 pos, u8 *dst, u32 len)
     } else if (pos < WAV_DATA_HEADER_OFFSET) {
         n = WAV_DATA_HEADER_OFFSET - pos;
         n = n < len ? n : len;
-        cover_read(&v->cover, pos - WAV_COVER_OFFSET, dst, n, read_ahead, v);
+        ReadJob job = { v, dst, pos - WAV_COVER_OFFSET, n };
+        if (kstack_run(cover_job, &job) < 0)
+            memset(dst, 0, n);
     } else if (pos < WAV_DATA_OFFSET) {
         n = WAV_DATA_OFFSET - pos;
         n = n < len ? n : len;

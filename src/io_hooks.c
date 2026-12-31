@@ -7,8 +7,12 @@
  * implementation, so they also see kernel callers, including the plugin's
  * own logger; anything that is not ours is passed straight through.
  *
- * They run on the caller's thread, inside its syscall, where the kernel
- * stack is small: keep their stack use well under 1 KiB.
+ * They run on the caller's thread, inside its syscall, on its kernel stack:
+ * 2 KiB for everything, from the custom firmware's own hooks to the driver, and
+ * a thread that runs over it is killed. So the driver is called either from the
+ * hk_*() functions, whose frames the Makefile checks, or on an extended stack
+ * (kstack.h). What needs room, a path to start with, is in functions of its own
+ * (APART), which give it back when they return.
  */
 #define LOG_TAG "io"
 
@@ -21,12 +25,16 @@
 #include "io_funcs.h"
 #include "io_hooks.h"
 #include "kernel_util.h"
+#include "kstack.h"
 #include "log.h"
 #include "path.h"
 #include "rco_icon.h"
 #include "sysctrl.h"
 #include "vfile.h"
 #include "xmb_codec.h"
+
+/* Not merged into its caller, whose frame would then have its variables. */
+#define APART __attribute__((noinline))
 
 #define WRITE_FLAGS (PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC | PSP_O_APPEND)
 
@@ -136,7 +144,7 @@ static void rename_private(SceIoDirent *entry)
 
 /* An entry of a music directory: a FLAC file is made the WAV file the XMB will
  * see. */
-static void convert_entry(SceUID fd, SceIoDirent *entry)
+static APART void convert_entry(SceUID fd, SceIoDirent *entry)
 {
     /* Unknown directory or unsupported file: leave the entry as it is. */
     OpenDir *dir = dir_find(fd);
@@ -167,14 +175,26 @@ static int hk_dread(SceUID fd, SceIoDirent *entry)
 }
 
 /* The stat of the FLAC to serve as this WAV file, if listings have shown it. */
-static bool known_flac_stat(const char *wav_path, SceIoStat *stat)
+static APART bool known_flac_stat(const char *wav_path, SceIoStat *stat)
 {
     char flac[PATH_MAX_LEN];
     return path_wav_to_flac(wav_path, flac, sizeof(flac)) && vfile_known(wav_path, flac, stat);
 }
 
+typedef struct {
+    const char *path;
+    SceIoStat *stat;
+} StatJob;
+
+/* On the extended stack, k1 = 0. */
+static int stat_job(void *arg)
+{
+    const StatJob *job = arg;
+    return g_io.getstat(job->path, job->stat);
+}
+
 /* The same, going to the file. Returns 0, or -1 if there is no such FLAC. */
-static int flac_stat(const char *wav_path, SceIoStat *stat)
+static APART int flac_stat(const char *wav_path, SceIoStat *stat)
 {
     char flac[PATH_MAX_LEN];
     if (!path_wav_to_flac(wav_path, flac, sizeof(flac)))
@@ -182,10 +202,8 @@ static int flac_stat(const char *wav_path, SceIoStat *stat)
 
     SceIoStat st;
     WavLayout layout;
-    u32 k1 = k1_enter_kernel();
-    int r = g_io.getstat(flac, &st);
-    k1_restore(k1);
-    if (r < 0 || vfile_probe(flac, &st, &layout, NULL) != 0)
+    StatJob job = { flac, &st };
+    if (kstack_run(stat_job, &job) < 0 || vfile_probe(flac, &st, &layout, NULL) != 0)
         return -1;
 
     st.st_size = layout.file_size;
@@ -217,10 +235,11 @@ static int hk_getstat(const char *path, SceIoStat *stat)
 static volatile SceUID g_rco_fds[RCO_FDS] = { [0 ... RCO_FDS - 1] = RCO_FREE };
 static int g_rco_state;                 /* 0 unchecked, 1 matches, -1 does not */
 
-/* k1 = 0. Whether the freshly opened file is the expected one; leaves it
- * at offset 0. Checked once. */
-static bool rco_check(SceUID fd)
+/* On the extended stack, k1 = 0. Whether the freshly opened file is the
+ * expected one; leaves it at offset 0. Checked once. */
+static int rco_check(void *arg)
 {
+    SceUID fd = *(const SceUID *)arg;
     if (g_rco_state == 0) {
         u8 slot[RCO_ICON_SLOT_SIZE];
         bool ok = g_io.lseek(fd, 0, PSP_SEEK_END) == RCO_ICON_FILE_SIZE &&
@@ -263,10 +282,7 @@ static void rco_opened(SceUID fd, const char *path)
 {
     if (!rco_icon_is_path(path))
         return;
-    u32 k1 = k1_enter_kernel();
-    bool ok = rco_check(fd);
-    k1_restore(k1);
-    if (ok)
+    if (kstack_run(rco_check, &fd) > 0)
         rco_swap(RCO_FREE, fd);
 }
 
@@ -284,7 +300,7 @@ static int rco_read(SceUID fd, void *buf, SceSize len)
 /* --------------------------------------------------------------- files */
 
 /* The FLAC to serve as this WAV file; `if_known`, only if listings have shown it. */
-static SceUID open_flac(const char *wav_path, bool if_known)
+static APART SceUID open_flac(const char *wav_path, bool if_known)
 {
     char flac[PATH_MAX_LEN];
     if (!path_wav_to_flac(wav_path, flac, sizeof(flac)) ||
