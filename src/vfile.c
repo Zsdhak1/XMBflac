@@ -6,9 +6,9 @@
  * keeps at most two fds open per track, plus short-lived ones while
  * listing, so VFILE_MAX leaves plenty of room.
  *
- * The decoder is created on the first read that starts inside the PCM
- * data (never on header reads while listing a folder, which get silence
- * if they spill past the data header) and freed on close. Decoding runs on
+ * The decoder is created on the first read of audio by playback (never by
+ * the reads of a folder's listing, which get silence if they go past the
+ * data header; see LIST_READ_SIZE) and freed on close. Decoding runs on
  * an extended kernel stack (kstack.h), with the lock held: the PSP has one
  * core, so serialising reads costs nothing, and the XMB's prefetch threads
  * share fds anyway.
@@ -16,8 +16,9 @@
  * STREAMINFO, cover geometry, and tags are cached in RAM (meta_cache.h).
  * On a miss, opening runs on the extended stack through a pinned head plus
  * a sliding read window, so STREAMINFO, metadata, and the JPEG frame header
- * share a single pass. The cover bytes themselves are read from the FLAC
- * when the XMB reads the slot, 64 KiB at a time.
+ * share a single pass. If a read fails, nothing is cached, and the next one
+ * tries again. The cover bytes themselves are read from the FLAC when the XMB
+ * reads the slot, 64 KiB at a time.
  */
 #define LOG_TAG "vfile"
 
@@ -46,6 +47,11 @@
 #define OPEN_WIN_SIZE      1024
 #define OPEN_META_WIN_SIZE 512
 
+/* The XMB reads blocks of this size of each file it lists, one of them for the
+ * header of the "data" chunk, just before the audio. Playback reads its first
+ * 64 KiB from the same place, so only the length tells them apart. */
+#define LIST_READ_SIZE 0x4000
+
 /* A read of 64 KiB holds ~370 ms of 44.1 kHz stereo audio; warn well
  * before decoding gets close to that. Only sequential reads are checked:
  * after a seek, the binary search alone takes most of this. */
@@ -54,6 +60,7 @@
 typedef struct {
     const IoFuncs *io;
     SceUID fd;
+    bool failed;                    /* a read went wrong: not just the end of the file */
 } FdReader;
 
 typedef struct {
@@ -108,12 +115,16 @@ static VFile *find(SceUID fd)
 /* FlacReadFn over a kernel fd. Requires k1 = 0. */
 static int read_at(void *ctx, uint32_t offset, void *buf, uint32_t len)
 {
-    const FdReader *r = ctx;
-    if (r->io->lseek(r->fd, offset, PSP_SEEK_SET) != (SceOff)offset)
+    FdReader *r = ctx;
+    if (r->io->lseek(r->fd, offset, PSP_SEEK_SET) != (SceOff)offset) {
+        r->failed = true;
         return -1;
+    }
     u32 done = 0;
     while (done < len) {
         int n = r->io->read(r->fd, (u8 *)buf + done, len - done);
+        if (n < 0)
+            r->failed = true;
         if (n <= 0)
             break;
         done += n;
@@ -152,13 +163,6 @@ static int probe_stream(FlacReadFn read, void *ctx, const char *path,
     return 0;
 }
 
-/* Requires k1 = 0. */
-static int probe_fd(SceUID fd, const char *path, FlacStreamInfo *info, WavLayout *layout)
-{
-    FdReader reader = { g_io, fd };
-    return probe_stream(read_at, &reader, path, info, layout);
-}
-
 int vfile_probe_stat(const char *flac_path, u32 file_size, u32 mtime,
                      WavLayout *layout, FlacStreamInfo *info)
 {
@@ -189,14 +193,15 @@ int vfile_probe_stat(const char *flac_path, u32 file_size, u32 mtime,
     u32 size = file_size;
     SceUID fd = g_io->open(flac_path, PSP_O_RDONLY, 0);
     if (fd >= 0) {
-        ret = probe_fd(fd, flac_path, &own, layout);
+        FdReader reader = { .io = g_io, .fd = fd };
+        ret = probe_stream(read_at, &reader, flac_path, &own, layout);
         if (size == 0) {
             SceOff raw = g_io->lseek(fd, 0, PSP_SEEK_END);
             if (raw > 0 && raw <= 0xFFFFFFFFLL)
                 size = (u32)raw;
         }
         g_io->close(fd);
-        if (size > 0) {
+        if (size > 0 && !reader.failed) {
             lock();
             meta_cache_put_probe(cache_get(), hash, size, mtime, ret == 0, &own);
             unlock();
@@ -220,8 +225,7 @@ int vfile_init(const IoFuncs *io)
 }
 
 typedef struct {
-    const IoFuncs *io;
-    SceUID fd;
+    FdReader file;
     u8 head[OPEN_HEAD_SIZE];
     u32 head_len;
     bool head_loaded;
@@ -235,9 +239,8 @@ typedef struct {
 static int buffered_read(void *ctx, uint32_t offset, void *buf, uint32_t len)
 {
     BufferedReader *br = ctx;
-    FdReader fr = { br->io, br->fd };
     if (!br->head_loaded) {
-        int r = read_at(&fr, 0, br->head, sizeof(br->head));
+        int r = read_at(&br->file, 0, br->head, sizeof(br->head));
         br->head_len = r > 0 ? (u32)r : 0;
         br->head_loaded = true;
     }
@@ -260,7 +263,7 @@ static int buffered_read(void *ctx, uint32_t offset, void *buf, uint32_t len)
         if (br->head_len < OPEN_HEAD_SIZE)
             break;
         if (br->win_len == 0 || at < br->win_off || at - br->win_off >= br->win_len) {
-            int r = read_at(&fr, at, br->win, sizeof(br->win));
+            int r = read_at(&br->file, at, br->win, sizeof(br->win));
             br->win_off = at;
             br->win_len = r > 0 ? (u32)r : 0;
             if (br->win_len == 0)
@@ -300,10 +303,10 @@ static int open_job(void *arg)
     OpenJob *job = arg;
     VFile *v = job->file;
     FlacStreamInfo info;
-    BufferedReader br = { .io = g_io, .fd = job->fd };
+    BufferedReader br = { .file = { .io = g_io, .fd = job->fd } };
 
     if (probe_stream(buffered_read, &br, job->path, &info, &v->layout) != 0) {
-        if (job->flac_size > 0) {
+        if (job->flac_size > 0 && !br.file.failed) {
             lock();
             meta_cache_put_probe(cache_get(), job->path_hash, job->flac_size, 0, false, NULL);
             unlock();
@@ -322,7 +325,7 @@ static int open_job(void *arg)
     if (!cover_prepare(buffered_read, &br, &picture, WAV_COVER_SLOT, &v->cover) && picture.length)
         LOG_D("cover not usable (%u bytes): %s", (unsigned)picture.length, job->path);
 
-    if (job->flac_size > 0) {
+    if (job->flac_size > 0 && !br.file.failed) {
         lock();
         meta_cache_put_full(cache_get(), job->path_hash, job->flac_size, 0,
                             &info, &v->cover, &tags);
@@ -394,7 +397,7 @@ SceUID vfile_open(const char *flac_path)
     }
 
     v->pos = 0;
-    v->reader = (FdReader){ g_io, fd };
+    v->reader = (FdReader){ .io = g_io, .fd = fd };
     v->decoder = NULL;
     v->decoder_failed = false;
     v->next_offset = 0;
@@ -597,7 +600,8 @@ int vfile_read(SceUID fd, void *buf, u32 len)
     if (total > len)
         total = len;
 
-    bool allow_decode = (v->decoder != NULL) || (pos >= WAV_DATA_OFFSET);
+    bool allow_decode = (v->decoder != NULL) || (pos >= WAV_DATA_OFFSET) ||
+                        len > LIST_READ_SIZE;
     u32 k1 = k1_enter_kernel();
     u8 *out = buf;
     for (u32 done = 0; done < total;)
